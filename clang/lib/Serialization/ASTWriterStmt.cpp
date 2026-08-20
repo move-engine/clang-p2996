@@ -531,7 +531,8 @@ void ASTStmtWriter::VisitExtractLValueExpr(ExtractLValueExpr *E) {
 
 void ASTStmtWriter::VisitExplDependentCallExpr(ExplDependentCallExpr *E) {
   VisitExpr(E);
-  // TODO(P2996): Implement this.
+  Record.AddStmt(E->getSubExpr());
+  Record.writeUInt32(E->getTemplateDepth());
   Code = serialization::EXPR_EXPL_DEPENDENT_CALL;
 }
 

@@ -5714,14 +5714,18 @@ public:
 // 'TemplateDepth'-many layers of template parameters. Is value-dependent
 // if and only if 'TemplateDepth' is nonzero.
 class ExplDependentCallExpr : public Expr {
+  friend class ASTStmtReader;
+
   unsigned TemplateDepth;
   Expr *SubExpr;
 
   ExplDependentCallExpr(Expr *SubExpr, unsigned TemplateDepth);
+  ExplDependentCallExpr(EmptyShell Empty);
 
 public:
   static ExplDependentCallExpr *Create(ASTContext &C, Expr *SubExpr,
                                        unsigned TemplateDepth);
+  static ExplDependentCallExpr *CreateEmpty(ASTContext &C);
 
   Expr *getSubExpr() const {
     return SubExpr;

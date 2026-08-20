@@ -2084,10 +2084,18 @@ ExplDependentCallExpr::ExplDependentCallExpr(Expr *SubExpr,
   setDependence(computeDependence(this));
 }
 
+ExplDependentCallExpr::ExplDependentCallExpr(EmptyShell Empty)
+    : Expr(ExplDependentCallExprClass, Empty), TemplateDepth(0),
+      SubExpr(nullptr) {}
+
 ExplDependentCallExpr *ExplDependentCallExpr::Create(ASTContext &C,
                                                      Expr *SubExpr,
                                                      unsigned TemplateDepth) {
   return new (C) ExplDependentCallExpr(SubExpr, TemplateDepth);
+}
+
+ExplDependentCallExpr *ExplDependentCallExpr::CreateEmpty(ASTContext &C) {
+  return new (C) ExplDependentCallExpr(EmptyShell());
 }
 
 CXXDependentMemberSpliceExpr::CXXDependentMemberSpliceExpr(
