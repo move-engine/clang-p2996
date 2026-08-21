@@ -96,6 +96,8 @@ static_assert(type_of(annotations_of(^^fn)[3]) == ^^float);
 
 static_assert(annotations_of(^^fn, ^^int).size() == 3);
 static_assert(annotations_of(^^fn, ^^float).size() == 1);
+static_assert(annotations_of_with_type(^^fn, ^^int).size() == 3);
+static_assert(annotations_of_with_type(^^fn, ^^float).size() == 1);
 static_assert(annotation_of_type<float>(^^fn) == 1.0f);
 static_assert(annotation_of_type<char *>(^^fn) == std::nullopt);
 
