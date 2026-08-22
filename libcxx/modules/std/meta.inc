@@ -9,6 +9,9 @@
 
 #if __has_feature(reflection)
 export namespace std {
+  using std::define_static_array;
+  using std::define_static_string;
+
   namespace meta {
     inline namespace reflection_v2 {
       using std::meta::reflection_v2::info;

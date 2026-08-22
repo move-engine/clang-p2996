@@ -46,9 +46,28 @@ static_assert(std::meta::extract<int>(
                   std::meta::annotations_of_with_type(
                       ^^annotated_type, ^^int)[0]) == 42);
 
+template <std::meta::info entity, std::meta::info annotation>
+constexpr bool has_annotation = [] {
+  return !(std::define_static_array(
+               std::meta::annotations_of(entity, annotation)) |
+           std::views::filter([=](const auto& value) {
+             return std::meta::type_of(value) == annotation;
+           }))
+              .empty();
+}();
+
+static_assert(has_annotation<^^annotated_type, ^^int>);
+static_assert(!has_annotation<^^annotated_type, ^^double>);
+
 static_assert(std::meta::attributes_of(^^attributed_type).size() == 1);
 static_assert(std::meta::is_attribute(
                   std::meta::attributes_of(^^attributed_type)[0]));
+
+constexpr auto static_array = std::define_static_array(std::array{1, 2, 3});
+static_assert(static_array.size() == 3);
+static_assert(static_array[0] == 1 && static_array[2] == 3);
+static_assert(std::string_view(std::define_static_string("module std")) ==
+              "module std");
 
 int main(int, char**) {
   std::vector<int> values;
