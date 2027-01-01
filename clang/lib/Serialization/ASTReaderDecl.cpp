@@ -4472,11 +4472,28 @@ void ASTReader::loadDeclUpdateRecords(PendingUpdateRecord &Record) {
   }
 
   // Load any pending related decls.
-  if (D->isCanonicalDecl()) {
+  bool ShouldLoadRelatedDecls = D->isCanonicalDecl();
+  if (!ShouldLoadRelatedDecls) {
+    if (auto *FD = dyn_cast<FunctionDecl>(D)) {
+      ShouldLoadRelatedDecls =
+          (FD->isThisDeclarationADefinition() || PendingBodies.count(FD)) &&
+          llvm::none_of(FD->redecls(), [&](FunctionDecl *R) {
+            return R != FD &&
+                   (R->doesThisDeclarationHaveABody() ||
+                    PendingBodies.count(R));
+          });
+    } else if (auto *RD = dyn_cast<CXXRecordDecl>(D)) {
+      ShouldLoadRelatedDecls =
+          RD->isThisDeclarationADefinition() &&
+          RD->getCanonicalDecl()->getDefinition() == RD;
+    }
+  }
+  if (ShouldLoadRelatedDecls) {
     if (auto IT = RelatedDeclsMap.find(ID); IT != RelatedDeclsMap.end()) {
-      for (auto LID : IT->second)
-        GetDecl(LID);
+      auto Related = std::move(IT->second);
       RelatedDeclsMap.erase(IT);
+      for (auto LID : Related)
+        GetDecl(LID);
     }
   }
 

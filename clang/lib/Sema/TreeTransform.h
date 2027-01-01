@@ -34,6 +34,7 @@
 #include "clang/AST/StmtOpenMP.h"
 #include "clang/AST/StmtSYCL.h"
 #include "clang/Basic/DiagnosticParse.h"
+#include "clang/Basic/Module.h"
 #include "clang/Basic/OpenMPKinds.h"
 #include "clang/Sema/Designator.h"
 #include "clang/Sema/EnterExpressionEvaluationContext.h"
@@ -16172,6 +16173,21 @@ TreeTransform<Derived>::TransformLambdaExpr(LambdaExpr *E) {
   CXXRecordDecl *Class = getSema().createLambdaClosureType(
       E->getIntroducerRange(), /*Info=*/nullptr, DependencyKind,
       E->getCaptureDefault());
+
+  // A variable initializer has no DeclContext of its own. At file scope
+  // the new closure can inherit the importing module's owner from the
+  // translation unit, rather than the owner of the closure being instantiated.
+  // Preserve the latter before creating the call operator and other members.
+  if (Class->getDeclContext()->isFileContext() && OldClass->isFromASTFile() &&
+      SemaRef.getLangOpts().trackLocalOwningModule() &&
+      isa_and_nonnull<VarTemplateSpecializationDecl>(
+          SemaRef.currentEvaluationContext().ManglingContextDecl)) {
+    if (Module *Owner = OldClass->getOwningModule();
+        Owner && Owner->isNamedModule()) {
+      Class->setModuleOwnershipKind(OldClass->getModuleOwnershipKind());
+      Class->setLocalOwningModule(Owner);
+    }
+  }
   getDerived().transformedLocalDecl(OldClass, {Class});
 
   CXXMethodDecl *NewCallOperator =
