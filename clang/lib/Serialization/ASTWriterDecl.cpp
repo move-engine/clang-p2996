@@ -1296,6 +1296,7 @@ void ASTDeclWriter::VisitVarDecl(VarDecl *D) {
   VarDeclBits.addBit(D->isARCPseudoStrong());
 
   bool HasDeducedType = false;
+  bool HasInitWithSideEffects = false;
   if (!isa<ParmVarDecl>(D)) {
     VarDeclBits.addBit(D->isThisDeclarationADemotedDefinition());
     VarDeclBits.addBit(D->isExceptionVariable());
@@ -1307,7 +1308,10 @@ void ASTDeclWriter::VisitVarDecl(VarDecl *D) {
     VarDeclBits.addBit(D->isConstexpr());
     VarDeclBits.addBit(D->isInitCapture());
     VarDeclBits.addBit(D->isPreviousDeclInSameBlockScope());
-    VarDeclBits.addBit(D->hasInitWithSideEffects());
+    HasInitWithSideEffects = D->isFileVarDecl() &&
+                             !D->getType()->isConstevalOnly() &&
+                             D->hasInitWithSideEffects();
+    VarDeclBits.addBit(HasInitWithSideEffects);
 
     VarDeclBits.addBit(D->isEscapingByref());
     HasDeducedType = D->getType()->getContainedDeducedType();
@@ -1357,7 +1361,7 @@ void ASTDeclWriter::VisitVarDecl(VarDecl *D) {
       !D->hasExtInfo() && D->getFirstDecl() == D->getMostRecentDecl() &&
       D->getKind() == Decl::Var && !D->isInline() && !D->isConstexpr() &&
       !D->isInitCapture() && !D->isPreviousDeclInSameBlockScope() &&
-      !D->hasInitWithSideEffects() && !D->isEscapingByref() &&
+      !HasInitWithSideEffects && !D->isEscapingByref() &&
       !HasDeducedType && D->getStorageDuration() != SD_Static &&
       !D->getDescribedVarTemplate() && !D->getMemberSpecializationInfo() &&
       !D->isObjCForDecl() && !isa<ImplicitParamDecl>(D) &&
