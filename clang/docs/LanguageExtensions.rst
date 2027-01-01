@@ -3798,6 +3798,44 @@ Trivially relocates ``count`` objects of relocatable, complete type ``T``
 from ``src`` to ``dest`` and returns ``dest``.
 This builtin is used to implement ``std::trivially_relocate``.
 
+``__builtin_start_lifetime_as_array`` (prototype)
+------------------------------------------------
+
+.. code-block:: c++
+
+  T* __builtin_start_lifetime_as_array(T* p, size_t count)
+
+This C++ prototype is for Linux x86-64 with 64-bit ``size_t``. It is not for
+production use. Compile every participating translation unit, helper, and
+module with ``-fno-strict-aliasing``. Do not use ThreadSanitizer or
+TypeSanitizer. Do not mix these files with code that uses type-based alias
+assumptions for the same storage. Build fresh module interfaces and
+precompiled headers with the patched compiler.
+
+``T`` must be a complete object type with a fixed, nonzero size. The return
+type preserves the qualifiers on ``T``. If ``count`` is zero, the builtin
+starts no lifetime and returns a pointer equal to ``p``. Otherwise, the
+intended effect is to start an array of exactly ``count`` elements in the
+storage at ``p``. The builtin follows the implicit object creation rules in
+``[obj.lifetime]`` and does not call constructors or destructors.
+
+The pointer must be null or suitably aligned for ``T``. If ``count`` is positive,
+the storage must be allocated and reachable through ``p`` for
+``count * sizeof(T)`` bytes. That product must fit in ``size_t``. The
+prototype does not check those storage requirements at runtime. The builtin
+does not read or write the storage and does not support constant evaluation.
+
+For the four C++23 ``std::start_lifetime_as_array`` overloads, define
+``_LIBCPP_ENABLE_ARRAY_LIFETIME_PROTOTYPE=1`` when compiling with the patched
+libc++ headers or building its ``std`` module. The prototype does not provide
+``std::start_lifetime_as`` or define ``__cpp_lib_start_lifetime_as``.
+
+The compiler emits an optimization barrier to protect memory operations
+that overlap a lifetime change. The barrier conservatively covers memory
+reachable from the pointer. LLVM does not use the byte count to narrow that
+effect. Existing type-based alias metadata does not describe a change of
+type across such a barrier.
+
 ``__builtin_invoke``
 --------------------
 

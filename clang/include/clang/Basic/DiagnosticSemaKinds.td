@@ -12859,6 +12859,17 @@ def warn_cast_discards_cfi_unchecked_callee
 def err_builtin_launder_invalid_arg : Error<
   "%select{non-pointer|function pointer|void pointer}0 argument to "
   "'__builtin_launder' is not allowed">;
+def err_builtin_start_lifetime_as_array_pointer : Error<
+  "first argument to '__builtin_start_lifetime_as_array' must be a pointer "
+  "to an object in the default address space">;
+def err_builtin_start_lifetime_as_array_element : Error<
+  "'__builtin_start_lifetime_as_array' requires an element type with a fixed, "
+  "nonzero size">;
+def err_builtin_start_lifetime_as_array_count : Error<
+  "second argument to '__builtin_start_lifetime_as_array' must be an integer "
+  "or unscoped enumeration">;
+def err_builtin_start_lifetime_as_array_size : Error<
+  "array size in '__builtin_start_lifetime_as_array' exceeds SIZE_MAX">;
 def err_builtin_assume_aligned_invalid_arg : Error<
   "non-pointer argument to '__builtin_assume_aligned' is not allowed">;
 
