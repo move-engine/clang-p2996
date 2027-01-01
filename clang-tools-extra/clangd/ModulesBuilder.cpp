@@ -96,8 +96,11 @@ public:
 };
 
 struct ModuleFile {
-  ModuleFile(StringRef ModuleName, PathRef ModuleFilePath)
-      : ModuleName(ModuleName.str()), ModuleFilePath(ModuleFilePath.str()) {}
+  ModuleFile(
+      StringRef ModuleName, PathRef ModuleFilePath,
+      llvm::SmallVector<std::pair<std::string, std::string>, 4> DepPaths = {})
+      : ModuleName(ModuleName.str()), ModuleFilePath(ModuleFilePath.str()),
+        DependencyPaths(std::move(DepPaths)) {}
 
   ModuleFile() = delete;
 
@@ -107,7 +110,8 @@ struct ModuleFile {
   // The move constructor is needed for llvm::SmallVector.
   ModuleFile(ModuleFile &&Other)
       : ModuleName(std::move(Other.ModuleName)),
-        ModuleFilePath(std::move(Other.ModuleFilePath)) {
+        ModuleFilePath(std::move(Other.ModuleFilePath)),
+        DependencyPaths(std::move(Other.DependencyPaths)) {
     Other.ModuleName.clear();
     Other.ModuleFilePath.clear();
   }
@@ -130,9 +134,15 @@ struct ModuleFile {
 
   StringRef getModuleFilePath() const { return ModuleFilePath; }
 
+  llvm::ArrayRef<std::pair<std::string, std::string>>
+  getDependencyPaths() const {
+    return DependencyPaths;
+  }
+
 private:
   std::string ModuleName;
   std::string ModuleFilePath;
+  llvm::SmallVector<std::pair<std::string, std::string>, 4> DependencyPaths;
 };
 
 // ReusablePrerequisiteModules - stands for PrerequisiteModules for which all
@@ -170,6 +180,33 @@ public:
   void addModuleFile(std::shared_ptr<const ModuleFile> ModuleFile) {
     BuiltModuleNames.insert(ModuleFile->getModuleName());
     RequiredModules.emplace_back(std::move(ModuleFile));
+  }
+
+  llvm::SmallVector<std::pair<std::string, std::string>, 4>
+  snapshotModulePaths() const {
+    llvm::SmallVector<std::pair<std::string, std::string>, 4> Snapshot;
+    Snapshot.reserve(RequiredModules.size());
+    for (const auto &RequiredModule : RequiredModules)
+      Snapshot.emplace_back(RequiredModule->getModuleName().str(),
+                            RequiredModule->getModuleFilePath().str());
+    return Snapshot;
+  }
+
+  bool matchesDependencies(const ModuleFile &MF) const {
+    for (const auto &[DepName, DepPath] : MF.getDependencyPaths()) {
+      bool Found = false;
+      for (const auto &RequiredModule : RequiredModules) {
+        if (RequiredModule->getModuleName() == DepName) {
+          if (RequiredModule->getModuleFilePath() != DepPath)
+            return false;
+          Found = true;
+          break;
+        }
+      }
+      if (!Found)
+        return false;
+    }
+    return true;
   }
 
 private:
@@ -305,7 +342,8 @@ buildModuleFile(llvm::StringRef ModuleName, PathRef ModuleUnitFileName,
   if (Clang->getDiagnostics().hasErrorOccurred())
     return llvm::createStringError("Compilation failed");
 
-  return ModuleFile{ModuleName, Inputs.CompileCommand.Output};
+  return ModuleFile{ModuleName, Inputs.CompileCommand.Output,
+                    BuiltModuleFiles.snapshotModulePaths()};
 }
 
 bool ReusablePrerequisiteModules::canReuse(
@@ -504,7 +542,8 @@ llvm::Error ModulesBuilder::ModulesBuilderImpl::getOrBuildModuleFile(
       continue;
 
     if (auto Cached = Cache.getModule(ReqModuleName)) {
-      if (IsModuleFileUpToDate(Cached->getModuleFilePath(), BuiltModuleFiles,
+      if (BuiltModuleFiles.matchesDependencies(*Cached) &&
+          IsModuleFileUpToDate(Cached->getModuleFilePath(), BuiltModuleFiles,
                                TFS.view(std::nullopt))) {
         log("Reusing module {0} from {1}", ReqModuleName,
             Cached->getModuleFilePath());
