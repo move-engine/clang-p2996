@@ -605,10 +605,14 @@ void ASTStmtReader::VisitCXXIndeterminateExpansionSelectExpr(
   E->ExpansionVar = readDeclAs<VarDecl>();
   
   E->NumLifetimeExtendTemps = Record.readUInt32();
-  Expr **Temps = new (Record.getContext()) Expr *[E->NumLifetimeExtendTemps];
-  for (size_t k = 0; k < E->NumLifetimeExtendTemps; ++k)
-    Temps[k] = Record.readExpr();
-  E->LifetimeExtendTemps = reinterpret_cast<MaterializeTemporaryExpr **>(Temps);
+  if (E->NumLifetimeExtendTemps > 0) {
+    Expr **Temps = new (Record.getContext()) Expr *[E->NumLifetimeExtendTemps];
+    for (size_t k = 0; k < E->NumLifetimeExtendTemps; ++k)
+      Temps[k] = Record.readExpr();
+    E->LifetimeExtendTemps = reinterpret_cast<MaterializeTemporaryExpr **>(Temps);
+  } else {
+    E->LifetimeExtendTemps = nullptr;
+  }
 }
 
 void ASTStmtReader::VisitCXXIterableExpansionSelectExpr(
@@ -643,10 +647,14 @@ void ASTStmtReader::VisitCXXExpansionInitListExpr(CXXExpansionInitListExpr *E) {
   E->RBraceLoc = readSourceLocation();
 
   E->NumSubExprs = Record.readUInt32();
-  Expr **SubExprs = new (Record.getContext()) Expr *[E->NumSubExprs];
-  for (size_t k = 0; k < E->NumSubExprs; ++k)
-    SubExprs[k] = Record.readExpr();
-  E->SubExprs = SubExprs;
+  if (E->NumSubExprs > 0) {
+    Expr **SubExprs = new (Record.getContext()) Expr *[E->NumSubExprs];
+    for (size_t k = 0; k < E->NumSubExprs; ++k)
+      SubExprs[k] = Record.readExpr();
+    E->SubExprs = SubExprs;
+  } else {
+    E->SubExprs = nullptr;
+  }
 }
 
 void ASTStmtReader::VisitDependentCoawaitExpr(DependentCoawaitExpr *E) {
