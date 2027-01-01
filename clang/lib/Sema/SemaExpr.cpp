@@ -343,13 +343,14 @@ bool Sema::DiagnoseUseOfDecl(NamedDecl *D, ArrayRef<SourceLocation> Locs,
   // Only the variables omp_in and omp_out are allowed in the combiner.
   // Only the variables omp_priv and omp_orig are allowed in the
   // initializer-clause.
-  auto *DRD = dyn_cast<OMPDeclareReductionDecl>(CurContext);
-  if (LangOpts.OpenMP && DRD && !CurContext->containsDecl(D) &&
-      isa<VarDecl>(D)) {
-    Diag(Loc, diag::err_omp_wrong_var_in_declare_reduction)
-        << getCurFunction()->HasOMPDeclareReductionCombiner;
-    Diag(D->getLocation(), diag::note_entity_declared_at) << D;
-    return true;
+  if (LangOpts.OpenMP) {
+    if (auto *DRD = dyn_cast_or_null<OMPDeclareReductionDecl>(CurContext);
+        DRD && !CurContext->containsDecl(D) && isa<VarDecl>(D)) {
+      Diag(Loc, diag::err_omp_wrong_var_in_declare_reduction)
+          << getCurFunction()->HasOMPDeclareReductionCombiner;
+      Diag(D->getLocation(), diag::note_entity_declared_at) << D;
+      return true;
+    }
   }
 
   // [OpenMP 5.0], 2.19.7.3. declare mapper Directive, Restrictions

@@ -1193,6 +1193,9 @@ const CXXMetafunctionExpr::ImplFn &Sema::getMetafunctionCb(unsigned FnID) {
                            bool AllowInjection, QualType ResultTy,
                            SourceRange Range, ArrayRef<Expr *> Args,
                            Decl *ContainingDecl) -> bool {
+              std::optional<ContextRAII> FallbackCtx;
+              if (!CurContext)
+                FallbackCtx.emplace(*this, Context.getTranslationUnitDecl());
               MetaActionsImpl Actions(*this);
               return Metafn->evaluate(Result, Context, Actions, EvalFn, DiagFn,
                                       AllowInjection, ResultTy, Range, Args,
