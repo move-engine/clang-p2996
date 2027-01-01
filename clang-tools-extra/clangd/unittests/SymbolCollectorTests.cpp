@@ -865,6 +865,43 @@ o]]();
                   AllOf(qName("Y"), declRange(Main.range("ydecl")))));
 }
 
+TEST_F(SymbolCollectorTest, ExportedReflectionReferences) {
+  Annotations Main(R"cpp(
+    export module lib;
+    export namespace $ns[[api]] { struct Item {}; }
+    export void $fn[[work]]();
+    constexpr auto type = REFLECT $ns[[api]]::Item;
+    constexpr auto function = REFLECT $fn[[work]];
+  )cpp");
+  CollectorOpts.RefFilter = RefKind::All;
+  runSymbolCollector("#define REFLECT ^^\n", Main.code(),
+                     {"-std=c++26", "-freflection-latest"});
+  ASSERT_THAT(Symbols, Contains(qName("api")));
+  ASSERT_THAT(Symbols, Contains(qName("work")));
+  EXPECT_THAT(Refs, Contains(Pair(findSymbol(Symbols, "api").ID,
+                                  haveRanges(Main.ranges("ns")))));
+  EXPECT_THAT(Refs, Contains(Pair(findSymbol(Symbols, "work").ID,
+                                  haveRanges(Main.ranges("fn")))));
+}
+
+TEST_F(SymbolCollectorTest, WrittenReflectionReferences) {
+  Annotations Main(R"cpp(
+    ANNOTATE(REFLECT $ns[[api]]::$fn[[work]]) void annotated();
+    constexpr auto r = REFLECT $ns[[api]]::$fn[[work]];
+    template<auto> void use();
+    void test() { use<REFLECT $ns[[api]]::$fn[[work]]>(); }
+  )cpp");
+  CollectorOpts.RefFilter = RefKind::All;
+  // Keep the reflection and attribute tokens out of Annotations' markup.
+  runSymbolCollector("#define REFLECT ^^\n#define ANNOTATE(X) [[= X]]\n"
+                     "namespace api { void work(); }",
+                     Main.code(), {"-std=c++26", "-freflection-latest"});
+  EXPECT_THAT(Refs, Contains(Pair(findSymbol(Symbols, "api").ID,
+                                  haveRanges(Main.ranges("ns")))));
+  EXPECT_THAT(Refs, Contains(Pair(findSymbol(Symbols, "api::work").ID,
+                                  haveRanges(Main.ranges("fn")))));
+}
+
 TEST_F(SymbolCollectorTest, Refs) {
   Annotations Header(R"(
   #define MACRO(X) (X + 1)

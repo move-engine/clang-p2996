@@ -476,6 +476,16 @@ void FileIndex::updateMain(PathRef Path, ParsedAST &AST) {
       std::make_unique<RefSlab>(std::move(std::get<1>(Contents))),
       std::make_unique<RelationSlab>(std::move(std::get<2>(Contents))),
       /*CountReferences=*/true);
+  rebuildMainIndex();
+}
+
+void FileIndex::removeMain(PathRef Path) {
+  MainFileSymbols.update(URI::create(Path).toString(), nullptr, nullptr,
+                         nullptr, /*CountReferences=*/false);
+  rebuildMainIndex();
+}
+
+void FileIndex::rebuildMainIndex() {
   size_t IndexVersion = 0;
   auto NewIndex = MainFileSymbols.buildIndex(
       IndexType::Light, DuplicateHandling::Merge, &IndexVersion);

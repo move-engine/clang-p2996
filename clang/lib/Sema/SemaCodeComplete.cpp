@@ -6384,7 +6384,9 @@ SemaCodeCompletion::ProduceCallSignatureHelp(Expr *Fn, ArrayRef<Expr *> Args,
 
   SmallVector<ResultCandidate, 8> Results;
 
-  Expr *NakedFn = Fn->IgnoreParenCasts();
+  // Match call resolution: a resolved splice can name a declaration, not
+  // just a function type. Keep the signature's name and parameter names.
+  Expr *NakedFn = Fn->IgnoreParenCasts()->IgnoreSplices();
   // Build an overload candidate set based on the functions we find.
   SourceLocation Loc = Fn->getExprLoc();
   OverloadCandidateSet CandidateSet(Loc,

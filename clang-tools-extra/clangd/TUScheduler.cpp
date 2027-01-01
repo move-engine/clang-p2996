@@ -632,6 +632,8 @@ public:
              llvm::unique_function<void(llvm::Expected<InputsAndAST>)> Action,
              TUScheduler::ASTActionInvalidation);
   bool blockUntilIdle(Deadline Timeout) const;
+  void runWithModulePreamble(llvm::StringRef Name,
+                             Callback<InputsAndPreamble> Action);
 
   std::shared_ptr<const PreambleData> getPossiblyStalePreamble(
       std::shared_ptr<const ASTSignals> *ASTSignals = nullptr) const;
@@ -657,6 +659,8 @@ public:
   bool isASTCached() const;
 
 private:
+  bool refreshModulePreamble();
+
   // Details of an update request that are relevant to scheduling.
   struct UpdateType {
     // Do we want diagnostics from this version?
@@ -673,7 +677,8 @@ private:
   /// cached one if applicable. Assumes LatestPreamble is compatible for \p
   /// Inputs.
   void generateDiagnostics(std::unique_ptr<CompilerInvocation> Invocation,
-                           ParseInputs Inputs, std::vector<Diag> CIDiags);
+                           ParseInputs Inputs, std::vector<Diag> CIDiags,
+                           WantDiagnostics WantDiags);
 
   void updateASTSignals(ParsedAST &AST);
 
@@ -762,6 +767,16 @@ private:
   // don't. When the old handle is destroyed, the old worker will stop reporting
   // any results to the user.
   bool CanPublishResults = true; /* GUARDED_BY(PublishMu) */
+  // A read can refresh a module preamble while a newer update is queued.
+  // Compare submissions, not document versions: provider edits reuse the
+  // importer's version. The worker serializes module updates and refreshes.
+  uint64_t SubmittedUpdate = 0; /* GUARDED_BY(PublishMu) */
+  uint64_t ActiveUpdate = 0;    // AST worker only.
+  bool canPublishLocked(WantDiagnostics WantDiags) const {
+    return CanPublishResults &&
+           (!ActiveUpdate || WantDiags == WantDiagnostics::Yes ||
+            ActiveUpdate == SubmittedUpdate);
+  }
   std::atomic<unsigned> ASTBuildCount = {0};
   std::atomic<unsigned> PreambleBuildCount = {0};
 
@@ -863,7 +878,13 @@ ASTWorker::~ASTWorker() {
 void ASTWorker::update(ParseInputs Inputs, WantDiagnostics WantDiags,
                        bool ContentChanged) {
   llvm::StringLiteral TaskName = "Update";
+  uint64_t UpdateID = 0;
+  if (Inputs.ModulesManager) {
+    std::lock_guard<std::mutex> Lock(PublishMu);
+    UpdateID = ++SubmittedUpdate;
+  }
   auto Task = [=]() mutable {
+    ActiveUpdate = UpdateID;
     // Get the actual command as `Inputs` does not have a command.
     // FIXME: some build systems like Bazel will take time to preparing
     // environment to build the file, it would be nice if we could emit a
@@ -894,7 +915,8 @@ void ASTWorker::update(ParseInputs Inputs, WantDiagnostics WantDiags,
         std::tie(FileInputs.CompileCommand, FileInputs.Contents) ==
         std::tie(Inputs.CompileCommand, Inputs.Contents);
     // Cached AST is invalidated.
-    if (!InputsAreTheSame) {
+    if (!InputsAreTheSame ||
+        (Inputs.ModulesManager && Inputs.Version != FileInputs.Version)) {
       IdleASTs.take(this);
       RanASTCallback = false;
     }
@@ -932,7 +954,7 @@ void ASTWorker::update(ParseInputs Inputs, WantDiagnostics WantDiags,
                               // if the file was not removed, making sure there
                               // are not race conditions.
                               std::lock_guard<std::mutex> Lock(PublishMu);
-                              if (CanPublishResults)
+                              if (canPublishLocked(WantDiags))
                                 Publish();
                             });
       // Note that this might throw away a stale preamble that might still be
@@ -941,6 +963,19 @@ void ASTWorker::update(ParseInputs Inputs, WantDiagnostics WantDiags,
       // Make sure anyone waiting for the preamble gets notified it could not be
       // built.
       PreambleCV.notify_all();
+      return;
+    }
+
+    // Module mappings cannot be patched into a stale AST. Wait for this
+    // update's callback, which takes priority over queued reads in run().
+    if (Inputs.ModulesManager) {
+      PreamblePeer.update(std::move(Invocation), std::move(Inputs),
+                          std::move(CompilerInvocationDiags), WantDiags);
+      if (!RunSync) {
+        std::unique_lock<std::mutex> Lock(Mutex);
+        PreambleCV.wait(Lock,
+                        [this] { return !PreambleRequests.empty() || Done; });
+      }
       return;
     }
 
@@ -955,7 +990,7 @@ void ASTWorker::update(ParseInputs Inputs, WantDiagnostics WantDiags,
     // guarantee eventual consistency.
     if (LatestPreamble && WantDiags != WantDiagnostics::No)
       generateDiagnostics(std::move(Invocation), std::move(Inputs),
-                          std::move(CompilerInvocationDiags));
+                          std::move(CompilerInvocationDiags), WantDiags);
 
     std::unique_lock<std::mutex> Lock(Mutex);
     PreambleCV.wait(Lock, [this] {
@@ -971,6 +1006,56 @@ void ASTWorker::update(ParseInputs Inputs, WantDiagnostics WantDiags,
             TUScheduler::NoInvalidation);
 }
 
+// A provider may have changed without a save or watcher event. Ask the
+// regular preamble builder to validate the import closure before a read.
+// Module updates wait for their callback, so no earlier callback can be
+// outstanding here. Consume this one on the AST thread, before the read.
+bool ASTWorker::refreshModulePreamble() {
+  if (!FileInputs.ModulesManager)
+    return true;
+  StoreDiags Diags;
+  auto CI = buildCompilerInvocation(FileInputs, Diags);
+  if (!CI)
+    return false;
+  if (LatestPreamble && *LatestPreamble &&
+      isPreambleCompatible(**LatestPreamble, FileInputs, FileName, *CI))
+    return true;
+
+  ParseInputs Inputs = FileInputs;
+  Inputs.ForceRebuild = true;
+  // A missed provider change invalidates the dynamic index and diagnostics
+  // too. Publish the new state even if a read triggered the refresh.
+  PreamblePeer.update(std::move(CI), std::move(Inputs), Diags.take(),
+                      WantDiagnostics::Auto);
+  if (!RunSync) {
+    std::unique_lock<std::mutex> Lock(Mutex);
+    PreambleCV.wait(Lock, [this] { return !PreambleRequests.empty() || Done; });
+    if (Done)
+      return false;
+    auto Req = std::move(PreambleRequests.front());
+    PreambleRequests.pop_front();
+    Lock.unlock();
+    WithContext Guard(std::move(Req.Ctx));
+    runTask(Req.Name, Req.Action);
+  }
+  return LatestPreamble && *LatestPreamble &&
+         (*LatestPreamble)->RequiredModules &&
+         !(*LatestPreamble)->RequiredModules->failed();
+}
+
+void ASTWorker::runWithModulePreamble(llvm::StringRef Name,
+                                      Callback<InputsAndPreamble> Action) {
+  auto Task = [this, Action = std::move(Action)]() mutable {
+    if (auto Reason = isCancelled())
+      return Action(llvm::make_error<CancelledError>(Reason));
+    if (!refreshModulePreamble())
+      return Action(error("Failed to prepare module prerequisites"));
+    Action(InputsAndPreamble{FileInputs.Contents, FileInputs.CompileCommand,
+                             LatestPreamble->get(), LatestASTSignals.get()});
+  };
+  startTask(Name, std::move(Task), std::nullopt, TUScheduler::NoInvalidation);
+}
+
 void ASTWorker::runWithAST(
     llvm::StringRef Name,
     llvm::unique_function<void(llvm::Expected<InputsAndAST>)> Action,
@@ -981,6 +1066,8 @@ void ASTWorker::runWithAST(
   auto Task = [=, Action = std::move(Action)]() mutable {
     if (auto Reason = isCancelled())
       return Action(llvm::make_error<CancelledError>(Reason));
+    if (!refreshModulePreamble())
+      return Action(error("Failed to prepare module prerequisites"));
     std::optional<std::unique_ptr<ParsedAST>> AST =
         IdleASTs.take(this, &ASTAccessForRead);
     if (!AST) {
@@ -1053,15 +1140,22 @@ void PreambleThread::build(Request Req) {
   assert(Req.CI && "Got preamble request with null compiler invocation");
   const ParseInputs &Inputs = Req.Inputs;
   bool ReusedPreamble = false;
+  // A failed import is retried on every read. Don't request more semantic
+  // token reads from the client each time the same failure persists.
+  auto FailedModules = [&] {
+    return LatestBuild && LatestBuild->RequiredModules &&
+           LatestBuild->RequiredModules->failed();
+  };
+  bool Retrying = FailedModules() && LatestBuild->Version == Inputs.Version;
 
   Status.update([&](TUStatus &Status) {
     Status.PreambleActivity = PreambleAction::Building;
   });
-  auto _ = llvm::make_scope_exit([this, &Req, &ReusedPreamble] {
+  auto _ = llvm::make_scope_exit([&] {
     ASTPeer.updatePreamble(std::move(Req.CI), std::move(Req.Inputs),
                            LatestBuild, std::move(Req.CIDiags),
                            std::move(Req.WantDiags));
-    if (!ReusedPreamble)
+    if (!ReusedPreamble && !(Retrying && FailedModules()))
       Callbacks.onPreamblePublished(FileName);
   });
 
@@ -1145,7 +1239,8 @@ void ASTWorker::updatePreamble(std::unique_ptr<CompilerInvocation> CI,
     // Report diagnostics with the new preamble to ensure progress. Otherwise
     // diagnostics might get stale indefinitely if user keeps invalidating the
     // preamble.
-    generateDiagnostics(std::move(CI), FileInputs, std::move(CIDiags));
+    generateDiagnostics(std::move(CI), FileInputs, std::move(CIDiags),
+                        WantDiags);
   };
   if (RunSync) {
     runTask(TaskName, Task);
@@ -1174,7 +1269,7 @@ void ASTWorker::updateASTSignals(ParsedAST &AST) {
 
 void ASTWorker::generateDiagnostics(
     std::unique_ptr<CompilerInvocation> Invocation, ParseInputs Inputs,
-    std::vector<Diag> CIDiags) {
+    std::vector<Diag> CIDiags, WantDiagnostics WantDiags) {
   // Tracks ast cache accesses for publishing diags.
   static constexpr trace::Metric ASTAccessForDiag(
       "ast_access_diag", trace::Metric::Counter, "result");
@@ -1183,7 +1278,7 @@ void ASTWorker::generateDiagnostics(
   // No need to rebuild the AST if we won't send the diagnostics.
   {
     std::lock_guard<std::mutex> Lock(PublishMu);
-    if (!CanPublishResults)
+    if (!canPublishLocked(WantDiags))
       return;
   }
   // Used to check whether we can update AST cache.
@@ -1213,6 +1308,14 @@ void ASTWorker::generateDiagnostics(
     auto RebuildStartTime = DebouncePolicy::clock::now();
     std::optional<ParsedAST> NewAST = ParsedAST::build(
         FileName, Inputs, std::move(Invocation), CIDiags, *LatestPreamble);
+    if (NewAST && Inputs.ModulesManager &&
+        (!*LatestPreamble || !(*LatestPreamble)->RequiredModules ||
+         (*LatestPreamble)->RequiredModules->failed())) {
+      // Recovery parsing can explain the missing import, but the declarations
+      // it invents without the provider must not enter the dynamic index.
+      CIDiags = std::move(*NewAST).takeDiagnostics();
+      NewAST.reset();
+    }
     auto RebuildDuration = DebouncePolicy::clock::now() - RebuildStartTime;
     ++ASTBuildCount;
     // Try to record the AST-build time, to inform future update debouncing.
@@ -1239,13 +1342,17 @@ void ASTWorker::generateDiagnostics(
     });
   }
 
-  // Publish diagnostics.
+  // If a provider update supersedes publication, the next update may reuse
+  // this AST, but still needs to run the callback.
+  bool Superseded = false;
   auto RunPublish = [&](llvm::function_ref<void()> Publish) {
     // Ensure we only publish results from the worker if the file was not
     // removed, making sure there are not race conditions.
     std::lock_guard<std::mutex> Lock(PublishMu);
-    if (CanPublishResults)
+    if (canPublishLocked(WantDiags))
       Publish();
+    else
+      Superseded = true;
   };
   if (*AST) {
     trace::Span Span("Running main AST callback");
@@ -1263,7 +1370,7 @@ void ASTWorker::generateDiagnostics(
   // queue raced ahead while we were waiting on the preamble. In that case the
   // queue can't reuse the AST.
   if (InputsAreLatest) {
-    RanASTCallback = *AST != nullptr;
+    RanASTCallback = *AST != nullptr && !Superseded;
     IdleASTs.put(this, std::move(*AST));
   }
 }
@@ -1626,6 +1733,7 @@ struct TUScheduler::FileData {
   /// Latest inputs, passed to TUScheduler::update().
   std::string Contents;
   ASTWorkerHandle Worker;
+  bool WithModules = false;
 };
 
 TUScheduler::TUScheduler(const GlobalCompilationDatabase &CDB,
@@ -1688,6 +1796,7 @@ bool TUScheduler::update(PathRef File, ParseInputs Inputs,
     ContentChanged = true;
     FD->Contents = Inputs.Contents;
   }
+  FD->WithModules = Inputs.ModulesManager != nullptr;
   FD->Worker->update(std::move(Inputs), WantDiags, ContentChanged);
   // There might be synthetic update requests, don't change the LastActiveFile
   // in such cases.
@@ -1766,6 +1875,11 @@ void TUScheduler::runWithPreamble(llvm::StringRef Name, PathRef File,
     return;
   }
   LastActiveFile = File.str();
+
+  if (It->second->WithModules) {
+    It->second->Worker->runWithModulePreamble(Name, std::move(Action));
+    return;
+  }
 
   if (!PreambleTasks) {
     trace::Span Tracer(Name);

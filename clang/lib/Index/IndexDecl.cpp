@@ -784,6 +784,12 @@ bool IndexingContext::indexDecl(const Decl *D) {
   if (isTemplateImplicitInstantiation(D) && !shouldIndexImplicitInstantiation())
     return true;
 
+  if (D->hasAttrs() && shouldIndex(D))
+    for (const auto *A : D->specific_attrs<CXX26AnnotationAttr>())
+      if (!A->isInherited())
+        indexBody(A->getArg(), dyn_cast<NamedDecl>(D),
+                  D->getLexicalDeclContext());
+
   IndexingDeclVisitor Visitor(*this);
   bool ShouldContinue = Visitor.Visit(D);
   if (!ShouldContinue)

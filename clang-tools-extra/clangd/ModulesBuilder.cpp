@@ -8,13 +8,17 @@
 
 #include "ModulesBuilder.h"
 #include "Compiler.h"
+#include "SourceCode.h"
 #include "support/Logger.h"
 #include "clang/Frontend/FrontendAction.h"
 #include "clang/Frontend/FrontendActions.h"
 #include "clang/Serialization/ASTReader.h"
 #include "clang/Serialization/ModuleCache.h"
 #include "llvm/ADT/ScopeExit.h"
-#include <queue>
+#include "llvm/ADT/StringMap.h"
+#include <atomic>
+#include <map>
+#include <mutex>
 
 namespace clang {
 namespace clangd {
@@ -23,7 +27,7 @@ namespace {
 
 // Create a path to store module files. Generally it should be:
 //
-//   {TEMP_DIRS}/clangd/module_files/{hashed-file-name}-%%-%%-%%-%%-%%-%%/.
+//   {TEMP_DIRS}/clangd/module_files/{hashed-file-name}-%%%%%%/.
 //
 // {TEMP_DIRS} is the temporary directory for the system, e.g., "/var/tmp"
 // or "C:/TEMP".
@@ -35,7 +39,8 @@ namespace {
 //
 // TODO: Move these module fils out of the temporary directory if the module
 // files are persistent.
-llvm::SmallString<256> getUniqueModuleFilesPath(PathRef MainFile) {
+llvm::Expected<llvm::SmallString<256>>
+getUniqueModuleFilesPath(PathRef MainFile) {
   llvm::SmallString<128> HashedPrefix = llvm::sys::path::filename(MainFile);
   // There might be multiple files with the same name in a project. So appending
   // the hash value of the full path to make sure they won't conflict.
@@ -49,15 +54,13 @@ llvm::SmallString<256> getUniqueModuleFilesPath(PathRef MainFile) {
   llvm::sys::path::append(ResultPattern, "clangd");
   llvm::sys::path::append(ResultPattern, "module_files");
 
+  if (auto EC = llvm::sys::fs::create_directories(ResultPattern))
+    return llvm::errorCodeToError(EC);
   llvm::sys::path::append(ResultPattern, HashedPrefix);
 
-  ResultPattern.append("-%%-%%-%%-%%-%%-%%");
-
   llvm::SmallString<256> Result;
-  llvm::sys::fs::createUniquePath(ResultPattern, Result,
-                                  /*MakeAbsolute=*/false);
-
-  llvm::sys::fs::create_directories(Result);
+  if (auto EC = llvm::sys::fs::createUniqueDirectory(ResultPattern, Result))
+    return llvm::errorCodeToError(EC);
   return Result;
 }
 
@@ -82,53 +85,39 @@ class FailedPrerequisiteModules : public PrerequisiteModules {
 public:
   ~FailedPrerequisiteModules() override = default;
 
-  // We shouldn't adjust the compilation commands based on
-  // FailedPrerequisiteModules.
+  bool failed() const override { return true; }
+
   void adjustHeaderSearchOptions(HeaderSearchOptions &Options) const override {
+    Options.PrebuiltModuleFiles.clear();
   }
 
   // FailedPrerequisiteModules can never be reused.
   bool
   canReuse(const CompilerInvocation &CI,
-           llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem>) const override {
+           llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem>,
+           std::optional<llvm::MemoryBufferRef>) const override {
     return false;
   }
 };
 
 struct ModuleFile {
   ModuleFile(
-      StringRef ModuleName, PathRef ModuleFilePath,
-      llvm::SmallVector<std::pair<std::string, std::string>, 4> DepPaths = {})
-      : ModuleName(ModuleName.str()), ModuleFilePath(ModuleFilePath.str()),
+      StringRef ModuleName, Path ModuleFilePath, Path Source,
+      tooling::CompileCommand Command,
+      llvm::SmallVector<std::pair<std::string, std::string>, 4> DepPaths)
+      : ModuleName(ModuleName.str()), ModuleFilePath(std::move(ModuleFilePath)),
+        Source(std::move(Source)), Command(std::move(Command)),
         DependencyPaths(std::move(DepPaths)) {}
 
-  ModuleFile() = delete;
-
   ModuleFile(const ModuleFile &) = delete;
-  ModuleFile operator=(const ModuleFile &) = delete;
-
-  // The move constructor is needed for llvm::SmallVector.
-  ModuleFile(ModuleFile &&Other)
-      : ModuleName(std::move(Other.ModuleName)),
-        ModuleFilePath(std::move(Other.ModuleFilePath)),
-        DependencyPaths(std::move(Other.DependencyPaths)) {
-    Other.ModuleName.clear();
-    Other.ModuleFilePath.clear();
-  }
-
-  ModuleFile &operator=(ModuleFile &&Other) {
-    if (this == &Other)
-      return *this;
-
-    this->~ModuleFile();
-    new (this) ModuleFile(std::move(Other));
-    return *this;
-  }
-
+  ModuleFile &operator=(const ModuleFile &) = delete;
   ~ModuleFile() {
-    if (!ModuleFilePath.empty())
-      llvm::sys::fs::remove(ModuleFilePath);
+    llvm::sys::fs::remove(ModuleFilePath);
+    llvm::sys::fs::remove(llvm::sys::path::parent_path(ModuleFilePath));
   }
+
+  PathRef getSource() const { return Source; }
+  const tooling::CompileCommand &getCommand() const { return Command; }
 
   StringRef getModuleName() const { return ModuleName; }
 
@@ -142,25 +131,43 @@ struct ModuleFile {
 private:
   std::string ModuleName;
   std::string ModuleFilePath;
+  Path Source;
+  tooling::CompileCommand Command;
   llvm::SmallVector<std::pair<std::string, std::string>, 4> DependencyPaths;
 };
 
-// ReusablePrerequisiteModules - stands for PrerequisiteModules for which all
-// the required modules are built successfully. All the module files
-// are owned by the modules builder.
+// One immutable provider map per selected project and change generation.
+class ProviderSnapshot {
+public:
+  PathRef lookup(ProjectModules &MDB, StringRef Name) {
+    std::call_once(Once, [&] { Sources = MDB.scanProviders(); });
+    auto It = Sources.find(Name);
+    return It == Sources.end() ? PathRef() : PathRef(It->second);
+  }
+
+  std::atomic<bool> Current{true};
+  // Retry a missing name without cancelling unrelated builds on this snapshot.
+  std::atomic<bool> RetryDiscovery{false};
+
+private:
+  std::once_flag Once;
+  llvm::StringMap<Path> Sources;
+};
+
 class ReusablePrerequisiteModules : public PrerequisiteModules {
 public:
-  ReusablePrerequisiteModules() = default;
+  ReusablePrerequisiteModules(const GlobalCompilationDatabase &CDB,
+                              std::optional<StringRef> Contents,
+                              std::vector<std::string> Imports)
+      : DirectImports(std::move(Imports)), CDB(CDB) {
+    if (Contents)
+      MainFileDigest = digest(*Contents);
+  }
 
-  ReusablePrerequisiteModules(const ReusablePrerequisiteModules &Other) =
-      default;
-  ReusablePrerequisiteModules &
-  operator=(const ReusablePrerequisiteModules &) = default;
-  ReusablePrerequisiteModules(ReusablePrerequisiteModules &&) = delete;
-  ReusablePrerequisiteModules
-  operator=(ReusablePrerequisiteModules &&) = delete;
+  const std::vector<std::string> DirectImports;
+  std::shared_ptr<ProviderSnapshot> Providers;
 
-  ~ReusablePrerequisiteModules() override = default;
+  bool failed() const override { return false; }
 
   void adjustHeaderSearchOptions(HeaderSearchOptions &Options) const override {
     // Appending all built module files.
@@ -171,48 +178,47 @@ public:
   }
 
   bool canReuse(const CompilerInvocation &CI,
-                llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem>) const override;
+                llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem>,
+                std::optional<llvm::MemoryBufferRef>) const override;
 
   bool isModuleUnitBuilt(llvm::StringRef ModuleName) const {
     return BuiltModuleNames.contains(ModuleName);
   }
 
   void addModuleFile(std::shared_ptr<const ModuleFile> ModuleFile) {
-    BuiltModuleNames.insert(ModuleFile->getModuleName());
+    BuiltModuleNames.try_emplace(ModuleFile->getModuleName(),
+                                 ModuleFile->getModuleFilePath());
     RequiredModules.emplace_back(std::move(ModuleFile));
   }
 
   llvm::SmallVector<std::pair<std::string, std::string>, 4>
-  snapshotModulePaths() const {
+  snapshotModulePaths(llvm::ArrayRef<std::string> Imports) const {
     llvm::SmallVector<std::pair<std::string, std::string>, 4> Snapshot;
-    Snapshot.reserve(RequiredModules.size());
-    for (const auto &RequiredModule : RequiredModules)
-      Snapshot.emplace_back(RequiredModule->getModuleName().str(),
-                            RequiredModule->getModuleFilePath().str());
+    Snapshot.reserve(Imports.size());
+    for (const auto &Name : Imports)
+      Snapshot.emplace_back(Name, BuiltModuleNames.at(Name));
     return Snapshot;
   }
 
-  bool matchesDependencies(const ModuleFile &MF) const {
-    for (const auto &[DepName, DepPath] : MF.getDependencyPaths()) {
-      bool Found = false;
-      for (const auto &RequiredModule : RequiredModules) {
-        if (RequiredModule->getModuleName() == DepName) {
-          if (RequiredModule->getModuleFilePath() != DepPath)
-            return false;
-          Found = true;
-          break;
-        }
-      }
-      if (!Found)
+  bool matchesDependencies(const ModuleFile &MF,
+                           llvm::ArrayRef<std::string> Imports) const {
+    auto Paths = MF.getDependencyPaths();
+    if (Paths.size() != Imports.size())
+      return false;
+    for (size_t I = 0; I != Paths.size(); ++I)
+      if (Paths[I].first != Imports[I] ||
+          Paths[I].second != BuiltModuleNames.at(Imports[I]))
         return false;
-    }
     return true;
   }
 
 private:
+  const GlobalCompilationDatabase &CDB;
+  std::optional<FileDigest> MainFileDigest;
   llvm::SmallVector<std::shared_ptr<const ModuleFile>, 8> RequiredModules;
-  // A helper class to speedup the query if a module is built.
-  llvm::StringSet<> BuiltModuleNames;
+  // The paths are owned by the module files above. Record only the actual
+  // imports of each module, never earlier siblings in the traversal.
+  llvm::StringMap<StringRef> BuiltModuleNames;
 };
 
 bool IsModuleFileUpToDate(PathRef ModuleFilePath,
@@ -251,7 +257,7 @@ bool IsModuleFileUpToDate(PathRef ModuleFilePath,
                    DisableValidationForModuleKind::None,
                    /*AllowASTWithCompilerErrors=*/false,
                    /*AllowConfigurationMismatch=*/false,
-                   /*ValidateSystemInputs=*/false,
+                   /*ValidateSystemInputs=*/true,
                    /*ForceValidateUserInputs=*/true,
                    /*ValidateASTInputFilesContent=*/true);
 
@@ -267,7 +273,7 @@ bool IsModuleFileUpToDate(PathRef ModuleFilePath,
   bool UpToDate = true;
   Reader.getModuleManager().visit([&](serialization::ModuleFile &MF) -> bool {
     Reader.visitInputFiles(
-        MF, /*IncludeSystem=*/false, /*Complain=*/false,
+        MF, /*IncludeSystem=*/true, /*Complain=*/false,
         [&](const serialization::InputFile &IF, bool isSystem) {
           if (!IF.getFile() || IF.isOutOfDate())
             UpToDate = false;
@@ -277,36 +283,13 @@ bool IsModuleFileUpToDate(PathRef ModuleFilePath,
   return UpToDate;
 }
 
-bool IsModuleFilesUpToDate(
-    llvm::SmallVector<PathRef> ModuleFilePaths,
-    const PrerequisiteModules &RequisiteModules,
-    llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem> VFS) {
-  return llvm::all_of(
-      ModuleFilePaths, [&RequisiteModules, VFS](auto ModuleFilePath) {
-        return IsModuleFileUpToDate(ModuleFilePath, RequisiteModules, VFS);
-      });
-}
-
-/// Build a module file for module with `ModuleName`. The information of built
-/// module file are stored in \param BuiltModuleFiles.
-llvm::Expected<ModuleFile>
-buildModuleFile(llvm::StringRef ModuleName, PathRef ModuleUnitFileName,
-                const GlobalCompilationDatabase &CDB, const ThreadsafeFS &TFS,
+llvm::Expected<std::shared_ptr<const ModuleFile>>
+buildModuleFile(StringRef ModuleName, Path Source, tooling::CompileCommand Cmd,
+                const ThreadsafeFS &TFS, llvm::ArrayRef<std::string> Imports,
                 const ReusablePrerequisiteModules &BuiltModuleFiles) {
-  // Try cheap operation earlier to boil-out cheaply if there are problems.
-  auto Cmd = CDB.getCompileCommand(ModuleUnitFileName);
-  if (!Cmd)
-    return llvm::createStringError(
-        llvm::formatv("No compile command for {0}", ModuleUnitFileName));
-
-  llvm::SmallString<256> ModuleFilesPrefix =
-      getUniqueModuleFilesPath(ModuleUnitFileName);
-
-  Cmd->Output = getModuleFilePath(ModuleName, ModuleFilesPrefix);
-
   ParseInputs Inputs;
   Inputs.TFS = &TFS;
-  Inputs.CompileCommand = std::move(*Cmd);
+  Inputs.CompileCommand = std::move(Cmd);
 
   IgnoreDiagnostics IgnoreDiags;
   auto CI = buildCompilerInvocation(Inputs, IgnoreDiags);
@@ -329,7 +312,16 @@ buildModuleFile(llvm::StringRef ModuleName, PathRef ModuleUnitFileName,
 
   BuiltModuleFiles.adjustHeaderSearchOptions(CI->getHeaderSearchOpts());
 
-  CI->getFrontendOpts().OutputFile = Inputs.CompileCommand.Output;
+  // Keep the original command intact for comparison with the next CDB lookup.
+  auto Directory = getUniqueModuleFilesPath(Source);
+  if (!Directory)
+    return Directory.takeError();
+  auto Output = getModuleFilePath(ModuleName, *Directory);
+  auto Cleanup = llvm::make_scope_exit([&] {
+    llvm::sys::fs::remove(Output);
+    llvm::sys::fs::remove(*Directory);
+  });
+  CI->getFrontendOpts().OutputFile = Output;
   auto Clang =
       prepareCompilerInstance(std::move(CI), /*Preamble=*/nullptr,
                               std::move(*Buf), std::move(FS), IgnoreDiags);
@@ -337,266 +329,307 @@ buildModuleFile(llvm::StringRef ModuleName, PathRef ModuleUnitFileName,
     return llvm::createStringError("Failed to prepare compiler instance");
 
   GenerateModuleInterfaceAction Action;
-  Clang->ExecuteAction(Action);
-
-  if (Clang->getDiagnostics().hasErrorOccurred())
+  if (!Clang->ExecuteAction(Action) || Clang->getDiagnostics().hasErrorOccurred())
     return llvm::createStringError("Compilation failed");
 
-  return ModuleFile{ModuleName, Inputs.CompileCommand.Output,
-                    BuiltModuleFiles.snapshotModulePaths()};
+  // Reopen the product with a fresh filesystem view. A generated input
+  // may have disappeared after the compiler read it, even without a watch.
+  if (!IsModuleFileUpToDate(Output, BuiltModuleFiles,
+                            TFS.view(Inputs.CompileCommand.Directory)))
+    return llvm::createStringError("Module or inputs changed during compilation");
+
+  Cleanup.release();
+  return std::make_shared<const ModuleFile>(
+      ModuleName, std::move(Output), std::move(Source),
+      std::move(Inputs.CompileCommand),
+      BuiltModuleFiles.snapshotModulePaths(Imports));
 }
 
 bool ReusablePrerequisiteModules::canReuse(
     const CompilerInvocation &CI,
-    llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem> VFS) const {
-  if (RequiredModules.empty())
-    return true;
-
-  llvm::SmallVector<llvm::StringRef> BMIPaths;
-  for (auto &MF : RequiredModules)
-    BMIPaths.push_back(MF->getModuleFilePath());
-  return IsModuleFilesUpToDate(BMIPaths, *this, VFS);
+    llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem> VFS,
+    std::optional<llvm::MemoryBufferRef> MainFile) const {
+  // Import declarations can follow the preamble. A body edit need not
+  // invalidate it, but a change to the direct imports must.
+  if (MainFile && MainFileDigest != digest(MainFile->getBuffer())) {
+    auto File = MainFile->getBufferIdentifier();
+    auto MDB = CDB.getProjectModules(File);
+    if (!MDB)
+      return false;
+    auto Info = MDB->getModuleInfo(File, MainFile->getBuffer());
+    if (!Info || Info->RequiredModules != DirectImports)
+      return false;
+  }
+  if (Providers && !Providers->Current)
+    return false;
+  // The importer's command can be unchanged while a provider selects a
+  // different declaration. Check commands before opening any module files.
+  for (const auto &MF : RequiredModules)
+    if (CDB.getCompileCommand(MF->getSource()) != MF->getCommand())
+      return false;
+  return llvm::all_of(RequiredModules, [&](const auto &MF) {
+    return IsModuleFileUpToDate(MF->getModuleFilePath(), *this, VFS);
+  });
 }
 
+// Retain the most recent product for each source, including between
+// background jobs with no open document. Readers own older versions.
 class ModuleFileCache {
 public:
-  ModuleFileCache(const GlobalCompilationDatabase &CDB) : CDB(CDB) {}
-  const GlobalCompilationDatabase &getCDB() const { return CDB; }
+  struct Entry {
+    std::mutex Mu;
+    std::shared_ptr<const ModuleFile> Product;
+  };
 
-  std::shared_ptr<const ModuleFile> getModule(StringRef ModuleName);
-
-  void add(StringRef ModuleName, std::shared_ptr<const ModuleFile> ModuleFile) {
-    std::lock_guard<std::mutex> Lock(ModuleFilesMutex);
-
-    ModuleFiles[ModuleName] = ModuleFile;
-  }
-
-  void remove(StringRef ModuleName);
-
-private:
-  const GlobalCompilationDatabase &CDB;
-
-  llvm::StringMap<std::weak_ptr<const ModuleFile>> ModuleFiles;
-  // Mutex to guard accesses to ModuleFiles.
-  std::mutex ModuleFilesMutex;
-};
-
-std::shared_ptr<const ModuleFile>
-ModuleFileCache::getModule(StringRef ModuleName) {
-  std::lock_guard<std::mutex> Lock(ModuleFilesMutex);
-
-  auto Iter = ModuleFiles.find(ModuleName);
-  if (Iter == ModuleFiles.end())
-    return nullptr;
-
-  if (auto Res = Iter->second.lock())
-    return Res;
-
-  ModuleFiles.erase(Iter);
-  return nullptr;
-}
-
-void ModuleFileCache::remove(StringRef ModuleName) {
-  std::lock_guard<std::mutex> Lock(ModuleFilesMutex);
-
-  ModuleFiles.erase(ModuleName);
-}
-
-class ModuleNameToSourceCache {
-public:
-  std::string getSourceForModuleName(llvm::StringRef ModuleName) {
-    std::lock_guard<std::mutex> Lock(CacheMutex);
-    auto Iter = ModuleNameToSourceCache.find(ModuleName);
-    if (Iter != ModuleNameToSourceCache.end())
-      return Iter->second;
-    return "";
-  }
-
-  void addEntry(llvm::StringRef ModuleName, PathRef Source) {
-    std::lock_guard<std::mutex> Lock(CacheMutex);
-    ModuleNameToSourceCache[ModuleName] = Source.str();
-  }
-
-  void eraseEntry(llvm::StringRef ModuleName) {
-    std::lock_guard<std::mutex> Lock(CacheMutex);
-    ModuleNameToSourceCache.erase(ModuleName);
+  Entry &get(PathRef Source) {
+    std::lock_guard<std::mutex> Lock(Mu);
+    // Entries have stable addresses and live as long as the builder.
+    return Files.try_emplace(Source).first->second;
   }
 
 private:
-  std::mutex CacheMutex;
-  llvm::StringMap<std::string> ModuleNameToSourceCache;
+  std::mutex Mu;
+  llvm::StringMap<Entry> Files;
 };
 
-class CachingProjectModules : public ProjectModules {
+// Share discovery between workers, but never across compilation databases.
+// Invalidation must not wait for a scanner: the editor thread delivers saves
+// and command changes while a worker may still be scanning the old project.
+class ProviderCache {
 public:
-  CachingProjectModules(std::unique_ptr<ProjectModules> MDB,
-                        ModuleNameToSourceCache &Cache)
-      : MDB(std::move(MDB)), Cache(Cache) {
-    assert(this->MDB && "CachingProjectModules should only be created with a "
-                        "valid underlying ProjectModules");
-  }
-
-  std::vector<std::string> getRequiredModules(PathRef File) override {
-    return MDB->getRequiredModules(File);
-  }
-
-  std::string getModuleNameForSource(PathRef File) override {
-    return MDB->getModuleNameForSource(File);
-  }
-
-  std::string getSourceForModuleName(llvm::StringRef ModuleName,
-                                     PathRef RequiredSrcFile) override {
-    std::string CachedResult = Cache.getSourceForModuleName(ModuleName);
-
-    // Verify Cached Result by seeing if the source declaring the same module
-    // as we query.
-    if (!CachedResult.empty()) {
-      std::string ModuleNameOfCachedSource =
-          MDB->getModuleNameForSource(CachedResult);
-      if (ModuleNameOfCachedSource == ModuleName)
-        return CachedResult;
-
-      // Cached Result is invalid. Clear it.
-      Cache.eraseEntry(ModuleName);
+  std::shared_ptr<ProviderSnapshot> get(ProjectModules &MDB) {
+    auto Project = MDB.getProject();
+    std::lock_guard<std::mutex> Lock(Mu);
+    auto &Entry = Projects[std::move(Project)];
+    if (!Entry || Entry->RetryDiscovery) {
+      if (Entry)
+        Entry->Current = false;
+      Entry = std::make_shared<ProviderSnapshot>();
     }
+    return Entry;
+  }
 
-    auto Result = MDB->getSourceForModuleName(ModuleName, RequiredSrcFile);
-    Cache.addEntry(ModuleName, Result);
+  void invalidate() {
+    std::lock_guard<std::mutex> Lock(Mu);
+    for (auto &Entry : Projects)
+      Entry.second->Current = false;
+    Projects.clear();
+  }
 
+private:
+  std::mutex Mu;
+  std::map<std::shared_ptr<const tooling::CompilationDatabase>,
+           std::shared_ptr<ProviderSnapshot>> Projects;
+};
+
+// One scan visits the entire import closure. Keep the reverse edges even
+// when a provider stops compiling, so that repairing it wakes its importers.
+class ModuleDependencies {
+public:
+  void record(PathRef File, llvm::StringSet<> Sources, bool Complete) {
+    std::lock_guard<std::mutex> Lock(Mu);
+    if (Complete)
+      Failed.erase(File);
+    else
+      Failed.insert(File);
+    auto It = Dependencies.find(File);
+    if (It != Dependencies.end() && Complete) {
+      for (auto &Old : It->second) {
+        auto Users = Importers.find(Old.getKey());
+        Users->second.erase(File);
+        if (Users->second.empty())
+          Importers.erase(Users);
+      }
+      Dependencies.erase(It);
+    }
+    for (auto &Source : Sources)
+      if (Dependencies[File].insert(Source.getKey()).second)
+        Importers[Source.getKey()].insert(File);
+  }
+
+  llvm::StringSet<> allImporters() {
+    std::lock_guard<std::mutex> Lock(Mu);
+    llvm::StringSet<> Result;
+    for (const auto &File : Dependencies)
+      Result.insert(File.getKey());
+    for (const auto &File : Failed)
+      Result.insert(File.getKey());
+    return Result;
+  }
+
+  llvm::StringSet<> getImporters(llvm::ArrayRef<Path> Sources,
+                                 bool IncludeFailed) {
+    llvm::StringSet<> Result;
+    std::lock_guard<std::mutex> Lock(Mu);
+    for (auto &Source : Sources)
+      if (auto It = Importers.find(Source); It != Importers.end())
+        for (auto &User : It->second)
+          if (IncludeFailed || !Failed.contains(User.getKey()))
+            Result.insert(User.getKey());
     return Result;
   }
 
 private:
-  std::unique_ptr<ProjectModules> MDB;
-  ModuleNameToSourceCache &Cache;
+  std::mutex Mu;
+  llvm::StringMap<llvm::StringSet<>> Dependencies, Importers;
+  llvm::StringSet<> Failed;
 };
 
-/// Collect the directly and indirectly required module names for \param
-/// ModuleName in topological order. The \param ModuleName is guaranteed to
-/// be the last element in \param ModuleNames.
-llvm::SmallVector<std::string> getAllRequiredModules(PathRef RequiredSource,
-                                                     CachingProjectModules &MDB,
-                                                     StringRef ModuleName) {
-  llvm::SmallVector<std::string> ModuleNames;
-  llvm::StringSet<> ModuleNamesSet;
+struct ModuleBuild {
+  ProjectModules &MDB;
+  llvm::StringSet<> Sources;
+  llvm::StringSet<> Visiting;
 
-  auto VisitDeps = [&](StringRef ModuleName, auto Visitor) -> void {
-    ModuleNamesSet.insert(ModuleName);
-
-    for (StringRef RequiredModuleName : MDB.getRequiredModules(
-             MDB.getSourceForModuleName(ModuleName, RequiredSource)))
-      if (ModuleNamesSet.insert(RequiredModuleName).second)
-        Visitor(RequiredModuleName, Visitor);
-
-    ModuleNames.push_back(ModuleName.str());
-  };
-  VisitDeps(ModuleName, VisitDeps);
-
-  return ModuleNames;
-}
+  explicit ModuleBuild(ProjectModules &MDB) : MDB(MDB) {}
+};
 
 } // namespace
 
 class ModulesBuilder::ModulesBuilderImpl {
 public:
-  ModulesBuilderImpl(const GlobalCompilationDatabase &CDB) : Cache(CDB) {}
+  ModulesBuilderImpl(const GlobalCompilationDatabase &CDB)
+      : CDB(CDB), CommandsChanged(CDB.watch(
+                        [this](const auto &) { Providers.invalidate(); })) {}
 
-  ModuleNameToSourceCache &getProjectModulesCache() {
-    return ProjectModulesCache;
-  }
-  const GlobalCompilationDatabase &getCDB() const { return Cache.getCDB(); }
+  ProviderCache Providers;
+  const GlobalCompilationDatabase &getCDB() const { return CDB; }
+  ModuleDependencies Dependencies;
 
   llvm::Error
-  getOrBuildModuleFile(PathRef RequiredSource, StringRef ModuleName,
-                       const ThreadsafeFS &TFS, CachingProjectModules &MDB,
+  getOrBuildModuleFile(StringRef ModuleName, const ThreadsafeFS &TFS,
+                       ModuleBuild &Build,
                        ReusablePrerequisiteModules &BuiltModuleFiles);
 
 private:
+  const GlobalCompilationDatabase &CDB;
   ModuleFileCache Cache;
-  ModuleNameToSourceCache ProjectModulesCache;
+  GlobalCompilationDatabase::CommandChanged::Subscription CommandsChanged;
 };
 
 llvm::Error ModulesBuilder::ModulesBuilderImpl::getOrBuildModuleFile(
-    PathRef RequiredSource, StringRef ModuleName, const ThreadsafeFS &TFS,
-    CachingProjectModules &MDB, ReusablePrerequisiteModules &BuiltModuleFiles) {
+    StringRef ModuleName, const ThreadsafeFS &TFS, ModuleBuild &Build,
+    ReusablePrerequisiteModules &BuiltModuleFiles) {
   if (BuiltModuleFiles.isModuleUnitBuilt(ModuleName))
     return llvm::Error::success();
-
-  std::string ModuleUnitFileName =
-      MDB.getSourceForModuleName(ModuleName, RequiredSource);
-  /// It is possible that we're meeting third party modules (modules whose
-  /// source are not in the project. e.g, the std module may be a third-party
-  /// module for most project) or something wrong with the implementation of
-  /// ProjectModules.
-  /// FIXME: How should we treat third party modules here? If we want to ignore
-  /// third party modules, we should return true instead of false here.
-  /// Currently we simply bail out.
-  if (ModuleUnitFileName.empty())
+  if (!Build.Visiting.insert(ModuleName).second)
     return llvm::createStringError(
-        llvm::formatv("Don't get the module unit for module {0}", ModuleName));
+        llvm::formatv("Cyclic import of module {0}", ModuleName));
+  auto Pop = llvm::make_scope_exit([&] { Build.Visiting.erase(ModuleName); });
 
-  // Get Required modules in topological order.
-  auto ReqModuleNames = getAllRequiredModules(RequiredSource, MDB, ModuleName);
-  for (llvm::StringRef ReqModuleName : ReqModuleNames) {
-    if (BuiltModuleFiles.isModuleUnitBuilt(ReqModuleName))
-      continue;
-
-    if (auto Cached = Cache.getModule(ReqModuleName)) {
-      if (BuiltModuleFiles.matchesDependencies(*Cached) &&
-          IsModuleFileUpToDate(Cached->getModuleFilePath(), BuiltModuleFiles,
-                               TFS.view(std::nullopt))) {
-        log("Reusing module {0} from {1}", ReqModuleName,
-            Cached->getModuleFilePath());
-        BuiltModuleFiles.addModuleFile(std::move(Cached));
-        continue;
-      }
-      Cache.remove(ReqModuleName);
-    }
-
-    std::string ReqFileName =
-        MDB.getSourceForModuleName(ReqModuleName, RequiredSource);
-    llvm::Expected<ModuleFile> MF = buildModuleFile(
-        ReqModuleName, ReqFileName, getCDB(), TFS, BuiltModuleFiles);
-    if (llvm::Error Err = MF.takeError())
-      return Err;
-
-    log("Built module {0} to {1}", ReqModuleName, MF->getModuleFilePath());
-    auto BuiltModuleFile = std::make_shared<const ModuleFile>(std::move(*MF));
-    Cache.add(ReqModuleName, BuiltModuleFile);
-    BuiltModuleFiles.addModuleFile(std::move(BuiltModuleFile));
+  auto &Snapshot = *BuiltModuleFiles.Providers;
+  auto Source = Snapshot.lookup(Build.MDB, ModuleName);
+  if (Source.empty()) {
+    // A missed notification must not pin a failed discovery across retries.
+    Snapshot.RetryDiscovery = true;
+    return llvm::createStringError(
+        llvm::formatv("No unique provider for module {0}", ModuleName));
   }
 
+  Build.Sources.insert(Source);
+  auto Info = Build.MDB.getModuleInfo(Source);
+  if (!Info || Info->ModuleName != ModuleName) {
+    Snapshot.RetryDiscovery = true;
+    return llvm::createStringError(
+        llvm::formatv("Failed to verify provider of {0} at {1}", ModuleName,
+                      Source));
+  }
+  const auto &Imports = Info->RequiredModules;
+  for (const auto &Import : Imports)
+    if (auto Err = getOrBuildModuleFile(Import, TFS, Build, BuiltModuleFiles))
+      return Err;
+
+  // Never hold two entries at once: import order can differ, and even a
+  // cyclic graph must be diagnosed rather than deadlock two workers.
+  auto &Entry = Cache.get(Source);
+  std::lock_guard<std::mutex> Lock(Entry.Mu);
+  if (!Snapshot.Current)
+    return llvm::createStringError("Module discovery superseded");
+
+  auto Cmd = getCDB().getCompileCommand(Source);
+  if (!Cmd)
+    return llvm::createStringError(
+        llvm::formatv("No compile command for {0}", Source));
+
+  auto &Cached = Entry.Product;
+  if (Cached && Cached->getModuleName() == ModuleName &&
+      Cached->getCommand() == *Cmd &&
+      BuiltModuleFiles.matchesDependencies(*Cached, Imports) &&
+      IsModuleFileUpToDate(Cached->getModuleFilePath(), BuiltModuleFiles,
+                           TFS.view(Cmd->Directory))) {
+    log("Reusing module {0} from {1}", ModuleName, Cached->getModuleFilePath());
+    BuiltModuleFiles.addModuleFile(Cached);
+    return llvm::Error::success();
+  }
+  Cached.reset();
+
+  auto MF = buildModuleFile(ModuleName, Source.str(), std::move(*Cmd), TFS,
+                            Imports, BuiltModuleFiles);
+  if (!MF)
+    return MF.takeError();
+
+  if (getCDB().getCompileCommand(Source) != (*MF)->getCommand() ||
+      !Snapshot.Current)
+    return llvm::createStringError("Module build superseded");
+
+  log("Built module {0} to {1}", ModuleName, (*MF)->getModuleFilePath());
+  Cached = *MF;
+  BuiltModuleFiles.addModuleFile(std::move(*MF));
   return llvm::Error::success();
 }
 
 std::unique_ptr<PrerequisiteModules>
-ModulesBuilder::buildPrerequisiteModulesFor(PathRef File,
-                                            const ThreadsafeFS &TFS) {
+ModulesBuilder::buildPrerequisiteModulesFor(PathRef File, const ThreadsafeFS &TFS,
+                                            std::optional<StringRef> Contents) {
   std::unique_ptr<ProjectModules> MDB = Impl->getCDB().getProjectModules(File);
   if (!MDB) {
     elog("Failed to get Project Modules information for {0}", File);
     return std::make_unique<FailedPrerequisiteModules>();
   }
-  CachingProjectModules CachedMDB(std::move(MDB),
-                                  Impl->getProjectModulesCache());
-
-  std::vector<std::string> RequiredModuleNames =
-      CachedMDB.getRequiredModules(File);
-  if (RequiredModuleNames.empty())
-    return std::make_unique<ReusablePrerequisiteModules>();
-
-  auto RequiredModules = std::make_unique<ReusablePrerequisiteModules>();
-  for (llvm::StringRef RequiredModuleName : RequiredModuleNames) {
+  ModuleBuild Build(*MDB);
+  bool Complete = false;
+  auto Record = llvm::make_scope_exit([&] {
+    Build.Sources.erase(File);
+    Impl->Dependencies.record(File, std::move(Build.Sources), Complete);
+  });
+  auto Info = MDB->getModuleInfo(File, Contents);
+  if (!Info)
+    return std::make_unique<FailedPrerequisiteModules>();
+  auto RequiredModules = std::make_unique<ReusablePrerequisiteModules>(
+      Impl->getCDB(), Contents, std::move(Info->RequiredModules));
+  if (!RequiredModules->DirectImports.empty())
+    RequiredModules->Providers = Impl->Providers.get(*MDB);
+  for (llvm::StringRef RequiredModuleName : RequiredModules->DirectImports) {
     // Return early if there is any error.
     if (llvm::Error Err = Impl->getOrBuildModuleFile(
-            File, RequiredModuleName, TFS, CachedMDB, *RequiredModules.get())) {
+            RequiredModuleName, TFS, Build, *RequiredModules)) {
       elog("Failed to build module {0}; due to {1}", RequiredModuleName,
            toString(std::move(Err)));
       return std::make_unique<FailedPrerequisiteModules>();
     }
   }
 
-  return std::move(RequiredModules);
+  if (RequiredModules->Providers && !RequiredModules->Providers->Current)
+    return std::make_unique<FailedPrerequisiteModules>();
+  Complete = true;
+  return RequiredModules;
+}
+
+llvm::StringSet<>
+ModulesBuilder::getImporters(llvm::ArrayRef<Path> Sources) const {
+  return Impl->Dependencies.getImporters(Sources, /*IncludeFailed=*/true);
+}
+
+llvm::StringSet<> ModulesBuilder::getBuiltImporters(PathRef Source) const {
+  return Impl->Dependencies.getImporters({Source.str()}, /*IncludeFailed=*/false);
+}
+
+llvm::StringSet<> ModulesBuilder::filesChanged(llvm::ArrayRef<Path> Sources) {
+  if (Sources.empty())
+    return {};
+  Impl->Providers.invalidate();
+  // A previously unrelated file may now provide a conflicting module.
+  // Recheck consumers on their workers, retaining validated compiled files.
+  return Impl->Dependencies.allImporters();
 }
 
 ModulesBuilder::ModulesBuilder(const GlobalCompilationDatabase &CDB) {

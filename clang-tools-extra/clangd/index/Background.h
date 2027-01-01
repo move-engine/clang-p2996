@@ -36,6 +36,8 @@
 namespace clang {
 namespace clangd {
 
+class ModulesBuilder;
+
 // Handles storage and retrieval of index shards. Both store and load
 // operations can be called from multiple-threads concurrently.
 class BackgroundIndexStorage {
@@ -76,8 +78,7 @@ public:
     llvm::ThreadPriority ThreadPri = llvm::ThreadPriority::Low;
     unsigned QueuePri = 0; // Higher-priority tasks will run first.
     std::string Tag;       // Allows priority to be boosted later.
-    uint64_t Key = 0;      // If the key matches a previous task, drop this one.
-                           // (in practice this means we never reindex a file).
+    uint64_t Key = 0;      // Coalesce matching nonzero keys while queued.
 
     bool operator<(const Task &O) const { return QueuePri < O.QueuePri; }
   };
@@ -125,7 +126,7 @@ private:
   std::vector<Task> Queue; // max-heap
   llvm::StringMap<unsigned> Boosts;
   std::function<void(Stats)> OnProgress;
-  llvm::DenseSet<uint64_t> SeenKeys;
+  llvm::DenseSet<uint64_t> PendingKeys;
 };
 
 // Builds an in-memory index by by running the static indexer action over
@@ -148,6 +149,7 @@ public:
     // Whether the index needs to support the containedRefs() operation.
     // May use extra memory.
     bool SupportContainedRefs = true;
+    bool EnableModules = false;
   };
 
   /// Creates a new background index and starts its threads.
@@ -163,6 +165,9 @@ public:
   void enqueue(const std::vector<std::string> &ChangedFiles) {
     Queue.push(changedFilesTask(ChangedFiles));
   }
+
+  /// Reindex known module sources and their unchanged consumers.
+  void filesChanged(llvm::ArrayRef<Path> Files);
 
   /// Boosts priority of indexing related to Path.
   /// Typically used to index TUs when headers are opened.
@@ -203,7 +208,16 @@ private:
   llvm::ThreadPriority IndexingPriority;
   std::function<Context(PathRef)> ContextProvider;
 
-  llvm::Error index(tooling::CompileCommand);
+  // A newer job for the same TU can finish first. Serialize only publication
+  // for that TU, not parsing or writes to unrelated files.
+  struct IndexRequest {
+    std::mutex Mu;
+    uint64_t Generation = 0;
+  };
+  llvm::StringMap<IndexRequest> Requests;
+  std::mutex RequestsMu;
+  std::unique_ptr<ModulesBuilder> Modules;
+  llvm::Error index(tooling::CompileCommand, IndexRequest &, uint64_t Generation);
 
   FileSymbols IndexedSymbols;
   BackgroundIndexRebuilder Rebuilder;

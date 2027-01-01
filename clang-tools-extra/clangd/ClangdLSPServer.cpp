@@ -661,6 +661,8 @@ void ClangdLSPServer::onInitialize(const InitializeParams &Params,
         Mod.initializeLSP(Binder, Params.rawCapabilities, ServerCaps);
   }
 
+  if (ModulesManager && !Opts.UseDirtyHeaders)
+    ServerCaps["savedModuleImportersProvider"] = true;
   // Per LSP, renameProvider can be either boolean or RenameOptions.
   // RenameOptions will be specified if the client states it supports prepare.
   ServerCaps["renameProvider"] =
@@ -731,6 +733,10 @@ void ClangdLSPServer::onDocumentDidOpen(
   PathRef File = Params.textDocument.uri.file();
 
   const std::string &Contents = Params.textDocument.text;
+  if (ModulesManager) {
+    std::lock_guard<std::mutex> Lock(DiagRefMutex);
+    DiagRefMap[File] = {Params.textDocument.version, {}};
+  }
 
   Server->addDocument(File, Contents,
                       encodeVersion(Params.textDocument.version),
@@ -750,6 +756,12 @@ void ClangdLSPServer::onDocumentDidChange(
     log("Trying to incrementally change non-added document: {0}", File);
     return;
   }
+  if (ModulesManager) {
+    // A module read may already be publishing (e.g. withdrawing symbols
+    // from the index) while we apply the edit and queue the next update.
+    std::lock_guard<std::mutex> Lock(DiagRefMutex);
+    DiagRefMap[File] = {Params.textDocument.version, {}};
+  }
   std::string NewCode(*Code);
   for (const auto &Change : Params.contentChanges) {
     if (auto Err = applyChange(NewCode, Change)) {
@@ -767,7 +779,7 @@ void ClangdLSPServer::onDocumentDidChange(
 
 void ClangdLSPServer::onDocumentDidSave(
     const DidSaveTextDocumentParams &Params) {
-  Server->reparseOpenFilesIfNeeded([](llvm::StringRef) { return true; });
+  Server->onFileSaved(Params.textDocument.uri.file());
 }
 
 void ClangdLSPServer::onFileEvent(const DidChangeWatchedFilesParams &Params) {
@@ -1243,6 +1255,20 @@ void ClangdLSPServer::onGoToDeclaration(
       });
 }
 
+// The client knows which drafts are dirty. Only the selected project knows
+// which open files import each provider, including through other modules.
+void ClangdLSPServer::onModuleImporters(
+    const TextDocumentIdentifier &Params,
+    Callback<std::vector<URIForFile>> Reply) {
+  std::vector<URIForFile> Files;
+  if (ModulesManager && !Opts.UseDirtyHeaders)
+    for (const auto &User :
+         ModulesManager->getBuiltImporters(Params.uri.file()))
+      if (Server->getDraft(User.getKey()))
+        Files.push_back(URIForFile::canonicalize(User.getKey(), User.getKey()));
+  Reply(std::move(Files));
+}
+
 void ClangdLSPServer::onSwitchSourceHeader(
     const TextDocumentIdentifier &Params,
     Callback<std::optional<URIForFile>> Reply) {
@@ -1695,6 +1721,7 @@ void ClangdLSPServer::bindMethods(LSPBinder &Bind,
   Bind.method("textDocument/implementation", this, &ClangdLSPServer::onGoToImplementation);
   Bind.method("textDocument/references", this, &ClangdLSPServer::onReference);
   Bind.method("textDocument/switchSourceHeader", this, &ClangdLSPServer::onSwitchSourceHeader);
+  Bind.method("textDocument/clangd.moduleImporters", this, &ClangdLSPServer::onModuleImporters);
   Bind.method("textDocument/prepareRename", this, &ClangdLSPServer::onPrepareRename);
   Bind.method("textDocument/rename", this, &ClangdLSPServer::onRename);
   Bind.method("textDocument/hover", this, &ClangdLSPServer::onHover);
@@ -1776,7 +1803,7 @@ ClangdLSPServer::getDiagRef(StringRef File, const clangd::Diagnostic &D) {
   if (DiagToDiagRefIter == DiagRefMap.end())
     return std::nullopt;
 
-  const auto &DiagToDiagRefMap = DiagToDiagRefIter->second;
+  const auto &DiagToDiagRefMap = DiagToDiagRefIter->second.Refs;
   auto FixItsIter = DiagToDiagRefMap.find(toDiagKey(D));
   if (FixItsIter == DiagToDiagRefMap.end())
     return std::nullopt;
@@ -1831,13 +1858,16 @@ void ClangdLSPServer::onDiagnosticsReady(PathRef File, llvm::StringRef Version,
                });
   }
 
-  // Cache DiagRefMap
-  {
-    std::lock_guard<std::mutex> Lock(DiagRefMutex);
-    DiagRefMap[File] = LocalDiagMap;
-  }
-
-  // Send a notification to the LSP client.
+  // Cache fixes and send diagnostics for the same draft. Configuration
+  // diagnostics have no version and are independent of the editor buffer.
+  std::unique_lock<std::mutex> Lock(DiagRefMutex);
+  auto &State = DiagRefMap[File];
+  if (Notification.version && State.DraftVersion &&
+      Notification.version != State.DraftVersion)
+    return;
+  State.Refs = std::move(LocalDiagMap);
+  if (!ModulesManager)
+    Lock.unlock();
   PublishDiagnostics(Notification);
 }
 

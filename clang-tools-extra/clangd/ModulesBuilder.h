@@ -26,6 +26,8 @@
 #include "support/ThreadsafeFS.h"
 #include "clang/Frontend/CompilerInvocation.h"
 #include "llvm/ADT/SmallString.h"
+#include "llvm/ADT/StringSet.h"
+#include "llvm/Support/MemoryBufferRef.h"
 #include <memory>
 
 namespace clang {
@@ -65,6 +67,9 @@ namespace clangd {
 /// to get the new PrerequisiteModules.
 class PrerequisiteModules {
 public:
+  /// A failed build must not fall back to an older module from the command.
+  virtual bool failed() const = 0;
+
   /// Change commands to load the module files recorded in this
   /// PrerequisiteModules first.
   virtual void
@@ -72,9 +77,10 @@ public:
 
   /// Whether or not the built module files are up to date.
   /// Note that this can only be used after building the module files.
-  virtual bool
-  canReuse(const CompilerInvocation &CI,
-           llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem>) const = 0;
+  /// Pass the current main file when checking a preamble against an edit.
+  virtual bool canReuse(
+      const CompilerInvocation &CI, llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem>,
+      std::optional<llvm::MemoryBufferRef> MainFile = std::nullopt) const = 0;
 
   virtual ~PrerequisiteModules() = default;
 };
@@ -85,6 +91,7 @@ public:
 /// different versions and different source files.
 class ModulesBuilder {
 public:
+  /// CDB must outlive the builder and any prerequisite revalidation.
   ModulesBuilder(const GlobalCompilationDatabase &CDB);
   ~ModulesBuilder();
 
@@ -95,7 +102,21 @@ public:
   ModulesBuilder &operator=(ModulesBuilder &&) = delete;
 
   std::unique_ptr<PrerequisiteModules>
-  buildPrerequisiteModulesFor(PathRef File, const ThreadsafeFS &TFS);
+  buildPrerequisiteModulesFor(
+      PathRef File, const ThreadsafeFS &TFS,
+      std::optional<llvm::StringRef> Contents = std::nullopt);
+
+  /// Files whose last dependency scan reached any of these module sources,
+  /// including transitive imports and prerequisites that failed to build.
+  llvm::StringSet<> getImporters(llvm::ArrayRef<Path> Sources) const;
+
+  /// Files whose most recent prerequisite build succeeded using Source.
+  /// Unlike invalidation, editor status must exclude failed attempts.
+  llvm::StringSet<> getBuiltImporters(PathRef Source) const;
+
+  /// Invalidate provider choices on disk changes. A new provider may
+  /// conflict with an existing one or resolve a previously missing import.
+  llvm::StringSet<> filesChanged(llvm::ArrayRef<Path> Sources);
 
 private:
   class ModulesBuilderImpl;

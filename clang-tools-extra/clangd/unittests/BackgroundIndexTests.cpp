@@ -676,10 +676,82 @@ TEST_F(BackgroundIndexTest, Reindex) {
   CDB.setCompileCommand(testPath("A.cc"), Cmd);
   ASSERT_TRUE(Idx.blockUntilIdleForTest());
 
-  // Currently, we will never index the same main file again.
-  EXPECT_EQ(1u, runFuzzyFind(Idx, "theOldFunction").size());
-  EXPECT_EQ(0u, runFuzzyFind(Idx, "theNewFunction").size());
-  EXPECT_EQ(OldShard, Storage.lookup(testPath("A.cc")));
+  EXPECT_EQ(0u, runFuzzyFind(Idx, "theOldFunction").size());
+  EXPECT_EQ(1u, runFuzzyFind(Idx, "theNewFunction").size());
+  EXPECT_NE(OldShard, Storage.lookup(testPath("A.cc")));
+  auto Shard = MSS.loadShard(testPath("A.cc"));
+  ASSERT_TRUE(Shard);
+  EXPECT_THAT(*Shard->Symbols, UnorderedElementsAre(named("theNewFunction")));
+}
+
+TEST_F(BackgroundIndexTest, CommandOnlyReindex) {
+  MockFS FS;
+  auto File = testPath("A.cc");
+  FS.Files[File] = "int NAME();";
+  llvm::StringMap<std::string> Storage;
+  size_t CacheHits = 0;
+  MemoryShardStorage MSS(Storage, CacheHits);
+  OverlayCDB CDB(/*Base=*/nullptr);
+  BackgroundIndex Idx(FS, CDB, [&](llvm::StringRef) { return &MSS; }, {});
+  tooling::CompileCommand Cmd(testRoot(), File,
+                              {"clang++", File, "-DNAME=first"}, "");
+  CDB.setCompileCommand(File, Cmd);
+  ASSERT_TRUE(Idx.blockUntilIdleForTest());
+  EXPECT_EQ(1u, runFuzzyFind(Idx, "first").size());
+  Cmd.CommandLine.back() = "-DNAME=second";
+  CDB.setCompileCommand(File, Cmd);
+  ASSERT_TRUE(Idx.blockUntilIdleForTest());
+  EXPECT_EQ(0u, runFuzzyFind(Idx, "first").size());
+  EXPECT_EQ(1u, runFuzzyFind(Idx, "second").size());
+  auto Shard = MSS.loadShard(File);
+  ASSERT_TRUE(Shard);
+  EXPECT_THAT(*Shard->Symbols, Contains(named("second")));
+}
+
+TEST_F(BackgroundIndexTest, OlderCommandFinishesLast) {
+  struct DelayedCDB : MockCompilationDatabase {
+    mutable std::atomic<bool> First{true};
+    mutable Notification Started, Resume;
+    std::optional<tooling::CompileCommand>
+    getCompileCommand(PathRef File) const override {
+      auto Cmd = MockCompilationDatabase::getCompileCommand(File);
+      if (First.exchange(false)) {
+        Cmd->CommandLine.push_back("-DNAME=older");
+        Started.notify();
+        Resume.wait();
+      } else {
+        Cmd->CommandLine.push_back("-DNAME=newer");
+      }
+      return Cmd;
+    }
+  } CDB;
+  struct NotifyingStorage : MemoryShardStorage {
+    using MemoryShardStorage::MemoryShardStorage;
+    mutable Notification Written;
+    llvm::Error storeShard(PathRef File, IndexFileOut Shard) const override {
+      auto Result = MemoryShardStorage::storeShard(File, Shard);
+      Written.notify();
+      return Result;
+    }
+  };
+  MockFS FS;
+  auto File = testPath("A.cc");
+  FS.Files[File] = "int NAME();";
+  llvm::StringMap<std::string> Storage;
+  size_t CacheHits = 0;
+  NotifyingStorage MSS(Storage, CacheHits);
+  BackgroundIndex Idx(FS, CDB, [&](PathRef) { return &MSS; }, {});
+  Idx.enqueue({File});
+  EXPECT_TRUE(CDB.Started.wait(timeoutSeconds(10)));
+  Idx.enqueue({File});
+  EXPECT_TRUE(MSS.Written.wait(timeoutSeconds(10)));
+  CDB.Resume.notify();
+  ASSERT_TRUE(Idx.blockUntilIdleForTest());
+  EXPECT_EQ(0u, runFuzzyFind(Idx, "older").size());
+  EXPECT_EQ(1u, runFuzzyFind(Idx, "newer").size());
+  auto Shard = MSS.loadShard(File);
+  ASSERT_TRUE(Shard && Shard->Symbols);
+  EXPECT_THAT(*Shard->Symbols, UnorderedElementsAre(named("newer")));
 }
 
 class BackgroundIndexRebuilderTest : public testing::Test {
@@ -840,14 +912,13 @@ TEST(BackgroundQueueTest, Duplicates) {
     // The first time we go idle, we enqueue the same task again.
     if (!llvm::is_contained(Sequence, ' ')) {
       Sequence.push_back(' ');
-      Q.append({A, B, A, B}); // Both As are dropped.
+      Q.append({A, B, A, B}); // One new A, not two.
     } else {
       Q.stop();
     }
   });
 
-  // This could reasonably be "ABB BBA", if we had good *re*indexing support.
-  EXPECT_EQ("ABB BB", Sequence);
+  EXPECT_EQ("ABB ABB", Sequence);
 }
 
 TEST(BackgroundQueueTest, Progress) {
