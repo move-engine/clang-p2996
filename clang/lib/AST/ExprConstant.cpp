@@ -8890,10 +8890,13 @@ bool ExprEvaluatorBase<Derived>::VisitCXXMetafunctionExpr(
   // instantiation, diagnostics) and are only meaningful during actual constant
   // expression evaluation, never during speculative constant folding (such as
   // CFG construction for -Wreturn-type, SemaChecking, EvaluateForOverflow, or
-  // ASTWriter side-effect checks).
+  // non-constant initializer checks). Note that VerifyIntegerConstantExpression
+  // (e.g. static_assert) uses EM_IgnoreSideEffects with both InConstantContext
+  // and EvalStatus.Diag set.
   if (Info.checkingPotentialConstantExpression() ||
-      Info.EvalMode == EvalInfo::EM_ConstantFold ||
-      Info.EvalMode == EvalInfo::EM_IgnoreSideEffects)
+      ((Info.EvalMode == EvalInfo::EM_ConstantFold ||
+        Info.EvalMode == EvalInfo::EM_IgnoreSideEffects) &&
+       (!Info.InConstantContext || !Info.EvalStatus.Diag)))
     return false;
 
   // Decide if injection is allowed.
