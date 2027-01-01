@@ -17,6 +17,7 @@
 #include <__cstddef/ptrdiff_t.h>
 #include <__exception/exception.h>
 #include <__functional/binary_function.h>
+#include <__functional/hash.h>
 #include <__functional/operations.h>
 #include <__functional/reference_wrapper.h>
 #include <__fwd/ostream.h>
@@ -658,6 +659,20 @@ public:
     return __cntrl_ < __p.__cntrl_;
   }
 
+#if _LIBCPP_STD_VER >= 26
+  _LIBCPP_HIDE_FROM_ABI size_t owner_hash() const noexcept { return hash<__shared_weak_count*>()(__cntrl_); }
+
+  template <class _Up>
+  _LIBCPP_HIDE_FROM_ABI bool owner_equal(const shared_ptr<_Up>& __p) const noexcept {
+    return __cntrl_ == __p.__cntrl_;
+  }
+
+  template <class _Up>
+  _LIBCPP_HIDE_FROM_ABI bool owner_equal(const weak_ptr<_Up>& __p) const noexcept {
+    return __cntrl_ == __p.__cntrl_;
+  }
+#endif
+
   _LIBCPP_HIDE_FROM_ABI bool __owner_equivalent(const shared_ptr& __p) const { return __cntrl_ == __p.__cntrl_; }
   _LIBCPP_HIDE_FROM_ABI bool __atomic_equivalent(const shared_ptr& __p) const _NOEXCEPT {
     return __ptr_ == __p.__ptr_ && __cntrl_ == __p.__cntrl_;
@@ -1271,6 +1286,20 @@ public:
     return __cntrl_ < __r.__cntrl_;
   }
 
+#if _LIBCPP_STD_VER >= 26
+  _LIBCPP_HIDE_FROM_ABI size_t owner_hash() const noexcept { return hash<__shared_weak_count*>()(__cntrl_); }
+
+  template <class _Up>
+  _LIBCPP_HIDE_FROM_ABI bool owner_equal(const shared_ptr<_Up>& __p) const noexcept {
+    return __cntrl_ == __p.__cntrl_;
+  }
+
+  template <class _Up>
+  _LIBCPP_HIDE_FROM_ABI bool owner_equal(const weak_ptr<_Up>& __p) const noexcept {
+    return __cntrl_ == __p.__cntrl_;
+  }
+#endif
+
   _LIBCPP_HIDE_FROM_ABI bool __atomic_equivalent(const weak_ptr& __r) const _NOEXCEPT {
     return __ptr_ == __r.__ptr_ && __cntrl_ == __r.__cntrl_;
   }
@@ -1441,6 +1470,42 @@ struct owner_less<void> {
     return __x.owner_before(__y);
   }
   typedef void is_transparent;
+};
+#endif
+
+#if _LIBCPP_STD_VER >= 26
+struct owner_hash {
+  using is_transparent = void;
+
+  template <class _Tp>
+  _LIBCPP_HIDE_FROM_ABI size_t operator()(const shared_ptr<_Tp>& __p) const noexcept {
+    return __p.owner_hash();
+  }
+  template <class _Tp>
+  _LIBCPP_HIDE_FROM_ABI size_t operator()(const weak_ptr<_Tp>& __p) const noexcept {
+    return __p.owner_hash();
+  }
+};
+
+struct owner_equal {
+  using is_transparent = void;
+
+  template <class _Tp, class _Up>
+  _LIBCPP_HIDE_FROM_ABI bool operator()(const shared_ptr<_Tp>& __x, const shared_ptr<_Up>& __y) const noexcept {
+    return __x.owner_equal(__y);
+  }
+  template <class _Tp, class _Up>
+  _LIBCPP_HIDE_FROM_ABI bool operator()(const shared_ptr<_Tp>& __x, const weak_ptr<_Up>& __y) const noexcept {
+    return __x.owner_equal(__y);
+  }
+  template <class _Tp, class _Up>
+  _LIBCPP_HIDE_FROM_ABI bool operator()(const weak_ptr<_Tp>& __x, const shared_ptr<_Up>& __y) const noexcept {
+    return __x.owner_equal(__y);
+  }
+  template <class _Tp, class _Up>
+  _LIBCPP_HIDE_FROM_ABI bool operator()(const weak_ptr<_Tp>& __x, const weak_ptr<_Up>& __y) const noexcept {
+    return __x.owner_equal(__y);
+  }
 };
 #endif
 

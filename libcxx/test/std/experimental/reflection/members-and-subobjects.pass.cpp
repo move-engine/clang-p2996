@@ -19,6 +19,7 @@
 
 #include <meta>
 
+#include <algorithm>
 #include <print>
 #include <ranges>
 #include <tuple>
@@ -474,6 +475,37 @@ void Inner::f() {}
 
 static_assert(1 == members_of(^^NS2, ctx).size());
 static_assert(2 == members_of(^^NS2::Inner, ctx).size());
+
+namespace Reopened {
+template <class T> struct Owner { void first(T); void second(T); };
+}
+namespace Reopened {
+template <class T> void Owner<T>::first(T) {}
+int marker;
+}
+namespace Reopened {
+template <class T> void Owner<T>::second(T) {}
+}
+
+constexpr auto members = std::define_static_array(members_of(^^Reopened, ctx));
+static_assert(members.size() == 2);
+static_assert(std::ranges::find(members, ^^Reopened::marker) != members.end());
+static_assert(std::ranges::find(members, ^^Reopened::Owner) != members.end());
+
+namespace Systems {
+struct State { friend void pump(State); };
+void pump(State);
+void update();
+}
+namespace Systems {
+void pump(State) {}
+void update() {}
+void update(int) {}
+}
+
+constexpr auto systems = std::define_static_array(members_of(^^Systems, ctx));
+static_assert(systems.size() == 4);
+static_assert(std::ranges::count(systems, ^^Systems::pump) == 1);
 }  // namespace out_of_line_declarations
 
 int main() {

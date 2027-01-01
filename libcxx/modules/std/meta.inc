@@ -61,6 +61,7 @@ export namespace std {
       using std::meta::reflection_v2::is_variable;
       using std::meta::reflection_v2::static_data_members_of;
       using std::meta::reflection_v2::nonstatic_data_members_of;
+      using std::meta::reflection_v2::subobjects_of;
       using std::meta::reflection_v2::is_enumerable_type;
       using std::meta::reflection_v2::enumerators_of;
 
@@ -200,6 +201,9 @@ export namespace std {
       using std::meta::reflection_v2::is_nothrow_swappable_with_type;
       using std::meta::reflection_v2::is_nothrow_swappable_type;
       using std::meta::reflection_v2::is_nothrow_destructible_type;
+#if __has_builtin(__builtin_is_implicit_lifetime)
+      using std::meta::reflection_v2::is_implicit_lifetime_type;
+#endif
       using std::meta::reflection_v2::has_virtual_destructor;
       using std::meta::reflection_v2::has_unique_object_representations;
       using std::meta::reflection_v2::rank;
@@ -244,6 +248,7 @@ export namespace std {
 #if __has_feature(parameter_reflection)
       using std::meta::reflection_v2::parameters_of;
       using std::meta::reflection_v2::has_ellipsis_parameter;
+      using std::meta::reflection_v2::is_vararg_function;
       using std::meta::reflection_v2::has_default_argument;
       using std::meta::reflection_v2::is_explicit_object_parameter;
       using std::meta::reflection_v2::is_function_parameter;

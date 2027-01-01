@@ -49,6 +49,8 @@ static_assert(is_accessible(^^B::Inner, ctx));
 
 static_assert(is_entity_proxy(^^B::Inner));
 static_assert(!is_entity_proxy(^^A::Inner));
+static_assert(!is_enumerable_type(^^B::Inner));
+static_assert(is_enumerable_type(underlying_entity_of(^^B::Inner)));
 
 static_assert(nonstatic_data_members_of(underlying_entity_of(^^B::Inner),
                                         ctx).size() == 1);

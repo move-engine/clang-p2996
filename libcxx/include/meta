@@ -73,6 +73,7 @@ consteval auto static_data_members_of(info class_type,
                                       access_context ctx) -> vector<info>;
 consteval auto nonstatic_data_members_of(info class_type,
                                          access_context ctx) -> vector<info>;
+consteval auto subobjects_of(info class_type, access_context ctx) -> vector<info>;
 consteval auto enumerators_of(info enum_type) -> vector<info>;
 
 // substitute
@@ -349,6 +350,7 @@ consteval auto is_entity_proxy(info) -> bool;
 // function parameters (P3096)
 consteval auto parameters_of(info) -> vector<info>;
 consteval auto has_ellipsis_parameter(info) -> bool;
+consteval auto is_vararg_function(info) -> bool;
 consteval auto has_default_argument(info) -> bool;
 consteval auto is_explicit_object_parameter(info) -> bool;
 consteval auto is_function_parameter(info) -> bool;
@@ -1023,6 +1025,10 @@ consteval auto is_class_type(info r) -> bool {
   return extract<bool>(substitute(^^is_class_v, {r}));
 }
 
+consteval auto is_union_type(info r) -> bool {
+  return extract<bool>(substitute(^^is_union_v, {r}));
+}
+
 // Returns true if the reflected entity is a complete type.
 consteval auto is_complete_type(info r) -> bool {
   return __metafunction(detail::__metafn_is_complete_type, r);
@@ -1138,6 +1144,18 @@ consteval auto nonstatic_data_members_of(info r,
     throw "Namespaces cannot have non-static data members";
 
   return __filtered(members_of(r, ctx), is_nonstatic_data_member);
+}
+
+consteval auto subobjects_of(info r, access_context ctx) -> vector<info> {
+  if (!is_complete_type(r) || !(is_class_type(r) || is_union_type(r)))
+    throw "Expected a complete class type";
+
+  auto bases = bases_of(r, ctx);
+  auto fields = nonstatic_data_members_of(r, ctx);
+  if (bases.empty())
+    return fields;
+  bases.insert(bases.end(), fields.begin(), fields.end());
+  return bases;
 }
 
 // Returns true if the reflected entity is an enumerable type.
@@ -1558,10 +1576,6 @@ consteval auto is_enum_type(info r) -> bool {
   return extract<bool>(substitute(^^is_enum_v, {r}));
 }
 
-consteval auto is_union_type(info r) -> bool {
-  return extract<bool>(substitute(^^is_union_v, {r}));
-}
-
 consteval auto is_function_type(info r) -> bool {
   return extract<bool>(substitute(^^is_function_v, {r}));
 }
@@ -1789,10 +1803,11 @@ consteval auto is_nothrow_destructible_type(info r) -> bool {
   return extract<bool>(substitute(^^is_nothrow_destructible_v, {r}));
 }
 
-// TODO(P2996): Not yet implemented in libc++.
-/*consteval auto is_implicit_lifetime_type(info r) -> bool {
+#if __has_builtin(__builtin_is_implicit_lifetime)
+consteval auto is_implicit_lifetime_type(info r) -> bool {
   return extract<bool>(substitute(^^is_implicit_lifetime_v, {r}));
-}*/
+}
+#endif
 
 consteval auto has_virtual_destructor(info r) -> bool {
   return extract<bool>(substitute(^^has_virtual_destructor_v, {r}));
@@ -2046,6 +2061,14 @@ consteval auto parameters_of(info r) -> vector<info> {
 
 consteval auto has_ellipsis_parameter(info r) -> bool {
   return __metafunction(detail::__metafn_has_ellipsis_parameter, r);
+}
+
+consteval auto is_vararg_function(info r) -> bool {
+  // A declaration can acquire its variadic type from a typedef, with no
+  // ellipsis spelled at the declaration itself.
+  if (is_function(r))
+    return has_ellipsis_parameter(type_of(r));
+  return is_type(r) && is_function_type(r) && has_ellipsis_parameter(r);
 }
 
 consteval auto has_default_argument(info r) -> bool {
