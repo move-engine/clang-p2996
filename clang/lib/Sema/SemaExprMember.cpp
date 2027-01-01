@@ -1208,6 +1208,13 @@ Sema::BuildMemberReferenceExpr(Scope *S, Expr *Base, SourceLocation OpLoc,
     return BuildDependentMemberSpliceExpr(Base, OpLoc, IsArrow, RHS);
   }
 
+  if (Base) {
+    ExprResult BaseRes = PerformMemberExprBaseConversion(Base, IsArrow);
+    if (BaseRes.isInvalid())
+      return ExprError();
+    Base = BaseRes.get();
+  }
+
   CXXScopeSpec SS;
   NamedDecl *ND = nullptr;
   TemplateArgumentListInfo TemplateArgs(RHS->getBeginLoc(), RHS->getEndLoc());
