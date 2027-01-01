@@ -6,7 +6,7 @@
 //--- M.cppm
 export module M;
 
-template <typename T>
+export template <typename T>
 struct Box { using type = T; };
 
 // Instantiating Box<T> during ASTWriter::VisitVarDecl's hasInitWithSideEffects
@@ -16,7 +16,7 @@ export template <auto R>
 consteval auto wrap_type() {
   constexpr unsigned kSubstitute = 23;
   decltype(^^int) args[1] = {R};
-  auto U = __metafunction(kSubstitute, ^^Box, args, 1, true);
+  auto U = __metafunction(kSubstitute, ^^Box, &args[0], 1, true);
   return U;
 }
 
