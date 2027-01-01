@@ -23,7 +23,9 @@ export namespace std {
 
   // [obj.lifetime], explicit lifetime management
   //  using std::start_lifetime_as;
-  //  using std::start_lifetime_as_array;
+#if _LIBCPP_HAS_START_LIFETIME_AS_ARRAY_PROTOTYPE
+  using std::start_lifetime_as_array;
+#endif
 
   // [allocator.tag], allocator argument tag
   using std::allocator_arg;

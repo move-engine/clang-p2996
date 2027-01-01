@@ -92,6 +92,21 @@ DEFAULT_FEATURES = [
     ),
     Feature(name="clang", when=_isClang),
     Feature(
+        name="clang-start-lifetime-array-prototype",
+        when=lambda cfg: sourceBuilds(
+            cfg,
+            """
+            #if !defined(__linux__) || !defined(__x86_64__) || __SIZEOF_SIZE_T__ != 8
+            #error Unsupported prototype target
+            #endif
+            #if !__has_builtin(__builtin_start_lifetime_as_array)
+            #error Unavailable compiler builtin
+            #endif
+            int main() {}
+            """,
+        ),
+    ),
+    Feature(
         name=lambda cfg: "clang-{__clang_major__}".format(**compilerMacros(cfg)),
         when=_isClang,
     ),

@@ -50,6 +50,11 @@ struct pointer_traits<T*>
 template <class T> constexpr T* to_address(T* p) noexcept; // C++20
 template <class Ptr> constexpr auto to_address(const Ptr& p) noexcept; // C++20
 
+template <class T> T* start_lifetime_as_array(void* p, size_t n) noexcept; // C++23, prototype
+template <class T> const T* start_lifetime_as_array(const void* p, size_t n) noexcept; // C++23, prototype
+template <class T> volatile T* start_lifetime_as_array(volatile void* p, size_t n) noexcept; // C++23, prototype
+template <class T> const volatile T* start_lifetime_as_array(const volatile void* p, size_t n) noexcept; // C++23, prototype
+
 template <class Alloc>
 struct allocator_traits
 {
@@ -953,6 +958,7 @@ template<class Pointer = void, class Smart, class... Args>
 #  include <__memory/pointer_traits.h>
 #  include <__memory/raw_storage_iterator.h>
 #  include <__memory/shared_ptr.h>
+#  include <__memory/start_lifetime_as_array.h>
 #  include <__memory/temporary_buffer.h>
 #  include <__memory/uninitialized_algorithms.h>
 #  include <__memory/unique_ptr.h>
