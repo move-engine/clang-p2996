@@ -36,6 +36,10 @@
 #    error "__cpp_lib_assume_aligned should not be defined before c++20"
 #  endif
 
+#  ifdef __cpp_lib_atomic_shared_ptr
+#    error "__cpp_lib_atomic_shared_ptr should not be defined before c++20"
+#  endif
+
 #  ifdef __cpp_lib_atomic_value_initialization
 #    error "__cpp_lib_atomic_value_initialization should not be defined before c++20"
 #  endif
@@ -112,6 +116,10 @@
 
 #  ifdef __cpp_lib_assume_aligned
 #    error "__cpp_lib_assume_aligned should not be defined before c++20"
+#  endif
+
+#  ifdef __cpp_lib_atomic_shared_ptr
+#    error "__cpp_lib_atomic_shared_ptr should not be defined before c++20"
 #  endif
 
 #  ifdef __cpp_lib_atomic_value_initialization
@@ -202,6 +210,10 @@
 
 #  ifdef __cpp_lib_assume_aligned
 #    error "__cpp_lib_assume_aligned should not be defined before c++20"
+#  endif
+
+#  ifdef __cpp_lib_atomic_shared_ptr
+#    error "__cpp_lib_atomic_shared_ptr should not be defined before c++20"
 #  endif
 
 #  ifdef __cpp_lib_atomic_value_initialization
@@ -307,6 +319,19 @@
 #  endif
 #  if __cpp_lib_assume_aligned != 201811L
 #    error "__cpp_lib_assume_aligned should have the value 201811L in c++20"
+#  endif
+
+#  if !defined(_LIBCPP_VERSION) || _LIBCPP_HAS_THREADS
+#    ifndef __cpp_lib_atomic_shared_ptr
+#      error "__cpp_lib_atomic_shared_ptr should be defined in c++20"
+#    endif
+#    if __cpp_lib_atomic_shared_ptr != 201711L
+#      error "__cpp_lib_atomic_shared_ptr should have the value 201711L in c++20"
+#    endif
+#  else
+#    ifdef __cpp_lib_atomic_shared_ptr
+#      error "__cpp_lib_atomic_shared_ptr should not be defined when the requirement '!defined(_LIBCPP_VERSION) || _LIBCPP_HAS_THREADS' is not met!"
+#    endif
 #  endif
 
 #  ifndef __cpp_lib_atomic_value_initialization
@@ -433,6 +458,19 @@
 #  endif
 #  if __cpp_lib_assume_aligned != 201811L
 #    error "__cpp_lib_assume_aligned should have the value 201811L in c++23"
+#  endif
+
+#  if !defined(_LIBCPP_VERSION) || _LIBCPP_HAS_THREADS
+#    ifndef __cpp_lib_atomic_shared_ptr
+#      error "__cpp_lib_atomic_shared_ptr should be defined in c++23"
+#    endif
+#    if __cpp_lib_atomic_shared_ptr != 201711L
+#      error "__cpp_lib_atomic_shared_ptr should have the value 201711L in c++23"
+#    endif
+#  else
+#    ifdef __cpp_lib_atomic_shared_ptr
+#      error "__cpp_lib_atomic_shared_ptr should not be defined when the requirement '!defined(_LIBCPP_VERSION) || _LIBCPP_HAS_THREADS' is not met!"
+#    endif
 #  endif
 
 #  ifndef __cpp_lib_atomic_value_initialization
@@ -564,6 +602,19 @@
 #    error "__cpp_lib_assume_aligned should have the value 201811L in c++26"
 #  endif
 
+#  if !defined(_LIBCPP_VERSION) || _LIBCPP_HAS_THREADS
+#    ifndef __cpp_lib_atomic_shared_ptr
+#      error "__cpp_lib_atomic_shared_ptr should be defined in c++26"
+#    endif
+#    if __cpp_lib_atomic_shared_ptr != 201711L
+#      error "__cpp_lib_atomic_shared_ptr should have the value 201711L in c++26"
+#    endif
+#  else
+#    ifdef __cpp_lib_atomic_shared_ptr
+#      error "__cpp_lib_atomic_shared_ptr should not be defined when the requirement '!defined(_LIBCPP_VERSION) || _LIBCPP_HAS_THREADS' is not met!"
+#    endif
+#  endif
+
 #  ifndef __cpp_lib_atomic_value_initialization
 #    error "__cpp_lib_atomic_value_initialization should be defined in c++26"
 #  endif
@@ -648,17 +699,11 @@
 #    error "__cpp_lib_smart_ptr_for_overwrite should have the value 202002L in c++26"
 #  endif
 
-#  if !defined(_LIBCPP_VERSION)
-#    ifndef __cpp_lib_smart_ptr_owner_equality
-#      error "__cpp_lib_smart_ptr_owner_equality should be defined in c++26"
-#    endif
-#    if __cpp_lib_smart_ptr_owner_equality != 202306L
-#      error "__cpp_lib_smart_ptr_owner_equality should have the value 202306L in c++26"
-#    endif
-#  else
-#    ifdef __cpp_lib_smart_ptr_owner_equality
-#      error "__cpp_lib_smart_ptr_owner_equality should not be defined because it is unimplemented in libc++!"
-#    endif
+#  ifndef __cpp_lib_smart_ptr_owner_equality
+#    error "__cpp_lib_smart_ptr_owner_equality should be defined in c++26"
+#  endif
+#  if __cpp_lib_smart_ptr_owner_equality != 202306L
+#    error "__cpp_lib_smart_ptr_owner_equality should have the value 202306L in c++26"
 #  endif
 
 #  ifndef __cpp_lib_to_address

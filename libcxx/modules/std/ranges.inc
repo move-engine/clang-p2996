@@ -283,6 +283,13 @@ export namespace std {
     } // namespace views
 
 #if _LIBCPP_STD_VER >= 23
+    // [range.enumerate], enumerate view
+    using std::ranges::enumerate_view;
+
+    namespace views {
+      using std::ranges::views::enumerate;
+    } // namespace views
+
     // [range.zip], zip view
     using std::ranges::zip_view;
 

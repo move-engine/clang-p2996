@@ -50,6 +50,11 @@ struct pointer_traits<T*>
 template <class T> constexpr T* to_address(T* p) noexcept; // C++20
 template <class Ptr> constexpr auto to_address(const Ptr& p) noexcept; // C++20
 
+template <class T> T* start_lifetime_as_array(void* p, size_t n) noexcept; // C++23, prototype
+template <class T> const T* start_lifetime_as_array(const void* p, size_t n) noexcept; // C++23, prototype
+template <class T> volatile T* start_lifetime_as_array(volatile void* p, size_t n) noexcept; // C++23, prototype
+template <class T> const volatile T* start_lifetime_as_array(const volatile void* p, size_t n) noexcept; // C++23, prototype
+
 template <class Alloc>
 struct allocator_traits
 {
@@ -633,6 +638,9 @@ public:
     explicit operator bool() const noexcept;
     template<class U> bool owner_before(shared_ptr<U> const& b) const noexcept;
     template<class U> bool owner_before(weak_ptr<U> const& b) const noexcept;
+    size_t owner_hash() const noexcept;                                     // C++26
+    template<class U> bool owner_equal(const shared_ptr<U>& b) const noexcept; // C++26
+    template<class U> bool owner_equal(const weak_ptr<U>& b) const noexcept;   // C++26
 };
 
 template<class T>
@@ -771,6 +779,9 @@ public:
     shared_ptr<T> lock() const noexcept;
     template<class U> bool owner_before(shared_ptr<U> const& b) const noexcept;
     template<class U> bool owner_before(weak_ptr<U> const& b) const noexcept;
+    size_t owner_hash() const noexcept;                                     // C++26
+    template<class U> bool owner_equal(const shared_ptr<U>& b) const noexcept; // C++26
+    template<class U> bool owner_equal(const weak_ptr<U>& b) const noexcept;   // C++26
 };
 
 template<class T>
@@ -815,6 +826,20 @@ struct owner_less<void>
     bool operator()(   weak_ptr<_Tp> const& __x,   weak_ptr<_Up> const& __y) const noexcept;
 
     typedef void is_transparent;
+};
+
+struct owner_hash { // C++26
+    template<class T> size_t operator()(const shared_ptr<T>& p) const noexcept;
+    template<class T> size_t operator()(const weak_ptr<T>& p) const noexcept;
+    using is_transparent = unspecified;
+};
+
+struct owner_equal { // C++26
+    template<class T, class U> bool operator()(const shared_ptr<T>& x, const shared_ptr<U>& y) const noexcept;
+    template<class T, class U> bool operator()(const shared_ptr<T>& x, const weak_ptr<U>& y) const noexcept;
+    template<class T, class U> bool operator()(const weak_ptr<T>& x, const shared_ptr<U>& y) const noexcept;
+    template<class T, class U> bool operator()(const weak_ptr<T>& x, const weak_ptr<U>& y) const noexcept;
+    using is_transparent = unspecified;
 };
 
 template<class T>
@@ -953,6 +978,7 @@ template<class Pointer = void, class Smart, class... Args>
 #  include <__memory/pointer_traits.h>
 #  include <__memory/raw_storage_iterator.h>
 #  include <__memory/shared_ptr.h>
+#  include <__memory/start_lifetime_as_array.h>
 #  include <__memory/temporary_buffer.h>
 #  include <__memory/uninitialized_algorithms.h>
 #  include <__memory/unique_ptr.h>

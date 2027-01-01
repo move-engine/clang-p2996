@@ -23,7 +23,9 @@ export namespace std {
 
   // [obj.lifetime], explicit lifetime management
   //  using std::start_lifetime_as;
-  //  using std::start_lifetime_as_array;
+#if _LIBCPP_HAS_START_LIFETIME_AS_ARRAY_PROTOTYPE
+  using std::start_lifetime_as_array;
+#endif
 
   // [allocator.tag], allocator argument tag
   using std::allocator_arg;
@@ -170,6 +172,11 @@ export namespace std {
 
   // [util.smartptr.ownerless], class template owner_less
   using std::owner_less;
+
+#if _LIBCPP_STD_VER >= 26
+  using std::owner_equal;
+  using std::owner_hash;
+#endif
 
   // [util.smartptr.enab], class template enable_shared_from_this
   using std::enable_shared_from_this;
