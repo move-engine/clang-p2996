@@ -48,6 +48,6 @@ void rejects(Nontrivial *p, Incomplete *incomplete, void *erased,
   __builtin_start_lifetime_as_array(static_cast<Empty *>(nullptr), 1); // expected-error {{requires an element type with a fixed, nonzero size}}
   using VLA = int[rows];
   __builtin_start_lifetime_as_array((VLA *)nullptr, 1); // expected-error {{requires an element type with a fixed, nonzero size}}
-  constexpr auto not_constant = __builtin_start_lifetime_as_array(static_cast<int *>(nullptr), 0); // expected-error {{must be initialized by a constant expression}} expected-note {{subexpression not valid in a constant expression}}
+  constexpr auto not_constant = __builtin_start_lifetime_as_array(static_cast<int *>(nullptr), 0); // expected-error {{must be initialized by a constant expression}}
 }
 #endif

@@ -4472,24 +4472,16 @@ void ASTReader::loadDeclUpdateRecords(PendingUpdateRecord &Record) {
   }
 
   // Load any pending related decls.
-  bool ShouldLoadRelatedDecls = D->isCanonicalDecl();
-  if (!ShouldLoadRelatedDecls) {
-    if (auto *FD = dyn_cast<FunctionDecl>(D)) {
-      ShouldLoadRelatedDecls =
-          (FD->isThisDeclarationADefinition() || PendingBodies.count(FD)) &&
-          llvm::none_of(FD->redecls(), [&](FunctionDecl *R) {
-            return R != FD &&
-                   (R->doesThisDeclarationHaveABody() ||
-                    PendingBodies.count(R));
-          });
-    } else if (auto *RD = dyn_cast<CXXRecordDecl>(D)) {
-      ShouldLoadRelatedDecls =
-          RD->isThisDeclarationADefinition() &&
-          RD->getCanonicalDecl()->getDefinition() == RD;
-    }
-  }
-  if (ShouldLoadRelatedDecls) {
-    if (auto IT = RelatedDeclsMap.find(ID); IT != RelatedDeclsMap.end()) {
+  if (auto IT = RelatedDeclsMap.find(ID); IT != RelatedDeclsMap.end()) {
+    // Out-of-line template function definitions and definitions of previously
+    // forward-declared class templates are not canonical decls, yet their
+    // related decls (lambdas, inline friends) must load with the definition.
+    bool ShouldLoadRelatedDecls =
+        D->isCanonicalDecl() ||
+        (isa<FunctionDecl>(D) && PendingBodies.count(D)) ||
+        (isa<CXXRecordDecl>(D) &&
+         cast<CXXRecordDecl>(D)->isThisDeclarationADefinition());
+    if (ShouldLoadRelatedDecls) {
       auto Related = std::move(IT->second);
       RelatedDeclsMap.erase(IT);
       for (auto LID : Related)

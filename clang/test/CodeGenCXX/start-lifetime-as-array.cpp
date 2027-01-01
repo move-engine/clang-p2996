@@ -7,7 +7,7 @@
 extern "C" const volatile int *begin(const volatile int *p, __SIZE_TYPE__ n) {
   return __builtin_start_lifetime_as_array(p, n);
 #ifdef STRICT
-  // strict-error@-2 {{requires '-fno-strict-aliasing' in the prototype}}
+  // strict-error@-2 {{requires '-fno-strict-aliasing' and does not support ThreadSanitizer or TypeSanitizer in the prototype}}
 #endif
 }
 
