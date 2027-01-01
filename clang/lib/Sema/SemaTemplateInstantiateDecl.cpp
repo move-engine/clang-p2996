@@ -744,22 +744,26 @@ static void instantiateDependentHLSLParamModifierAttr(
   P->setType(S.HLSL().getInoutParameterType(P->getType()));
 }
 
+// Both instantiation paths can visit the same pattern. Don't suppress a
+// distinct occurrence on a later declaration, or one following a non-annotation.
+static bool alreadyInstantiatedAnnotation(const Decl *D, const Attr *A) {
+  const auto *Pattern = dyn_cast<CXX26AnnotationAttr>(A);
+  return Pattern && llvm::any_of(D->specific_attrs<CXX26AnnotationAttr>(),
+                                 [Pattern](const CXX26AnnotationAttr *Existing) {
+                                   return Existing->isInstantiationOf(Pattern);
+                                 });
+}
+
 void Sema::InstantiateAttrsForDecl(
     const MultiLevelTemplateArgumentList &TemplateArgs, const Decl *Tmpl,
     Decl *New, LateInstantiatedAttrVec *LateAttrs,
     LocalInstantiationScope *OuterMostScope) {
   if (NamedDecl *ND = dyn_cast<NamedDecl>(New)) {
-    // FIXME: This function is called multiple times for the same template
-    // specialization. We should only instantiate attributes that were added
-    // since the previous instantiation.
-    bool AddAnnotations = New->attrs().empty();
     for (const auto *TmplAttr : Tmpl->attrs()) {
       if (!isRelevantAttr(*this, New, TmplAttr))
         continue;
 
-      if (isa<CXX26AnnotationAttr>(TmplAttr) && !AddAnnotations)
-        // See https://github.com/llvm/llvm-project/issues/138596
-        // Just skip here to avoid duplication of the attribute.
+      if (alreadyInstantiatedAnnotation(New, TmplAttr))
         continue;
 
       // FIXME: If any of the special case versions from InstantiateAttrs become
@@ -799,7 +803,6 @@ void Sema::InstantiateAttrs(const MultiLevelTemplateArgumentList &TemplateArgs,
                             const Decl *Tmpl, Decl *New,
                             LateInstantiatedAttrVec *LateAttrs,
                             LocalInstantiationScope *OuterMostScope) {
-  bool AddAnnotations = New->attrs().empty();
   for (const auto *TmplAttr : Tmpl->attrs()) {
     if (!isRelevantAttr(*this, New, TmplAttr))
       continue;
@@ -901,9 +904,7 @@ void Sema::InstantiateAttrs(const MultiLevelTemplateArgumentList &TemplateArgs,
       continue;
     }
 
-    if (isa<CXX26AnnotationAttr>(TmplAttr) && !AddAnnotations)
-      // See https://github.com/llvm/llvm-project/issues/138596
-      // Just skip here to avoid duplication of the attribute.
+    if (alreadyInstantiatedAnnotation(New, TmplAttr))
       continue;
 
     // Existing DLL attribute on the instantiation takes precedence.

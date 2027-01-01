@@ -3033,6 +3033,16 @@ DEF_TRAVERSE_STMT(AtomicExpr, {})
 DEF_TRAVERSE_STMT(CXXReflectExpr, {
   if (S->hasDependentSubExpr()) {
     TRY_TO(TraverseStmt(S->getDependentSubExpr()));
+  } else if (S->getNamedOperand()) {
+    // Like a DeclRefExpr, this references a declaration, not its subtree.
+    TRY_TO(TraverseNestedNameSpecifierLoc(S->getQualifierLoc()));
+    // The written name doesn't replace the type operand. In particular,
+    // pack collection must still see the template type parameter in ^^Ts...
+    if (isa<TypeDecl>(S->getNamedOperand())) {
+      APValue RV = S->getReflection();
+      if (RV.isReflectedType())
+        TRY_TO(TraverseType(RV.getReflectedType()));
+    }
   } else {
     APValue RV = S->getReflection();
     assert(RV.isReflection());

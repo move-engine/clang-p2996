@@ -32,6 +32,7 @@
 #include "clang/Basic/IdentifierTable.h"
 #include "clang/Lex/Lexer.h"
 #include "clang/Sema/ParsedAttr.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/raw_ostream.h"
@@ -1433,15 +1434,6 @@ static bool ensureDeclared(ASTContext &C, QualType QT, SourceLocation SpecLoc) {
 static bool isReflectableDecl(MetaActions &Meta, ASTContext &C, Decl *D) {
   assert(D && "null declaration");
 
-  if (D != D->getCanonicalDecl()) {
-    Decl *First = nullptr;
-    for (Decl *I = D->getMostRecentDecl(); I; I = I->getPreviousDecl())
-      if (I->getLexicalDeclContext() == D->getLexicalDeclContext())
-        First = I;
-    if (D != First)
-      return false;
-  }
-
   if (D->isLocalExternDecl())
     return false;
 
@@ -1460,7 +1452,20 @@ static bool isReflectableDecl(MetaActions &Meta, ASTContext &C, Decl *D) {
     if (Class->isInjectedClassName() || Class->isLambda())
       return false;
 
-  if (auto *FD = dyn_cast<FunctionDecl>(D)) {
+  if (isa<ClassTemplateSpecializationDecl, VarTemplateSpecializationDecl>(D))
+    return false;
+
+  // The canonical declaration may be a friend in a class or a block-scope
+  // extern. Count the first declaration in a member list, even if a later
+  // declaration appears in a different namespace block.
+  if (isa<FunctionDecl, CXXRecordDecl, ClassTemplateDecl>(D)) {
+    for (auto *Prev = D->getPreviousDecl(); Prev; Prev = Prev->getPreviousDecl())
+      if (!Prev->isLocalExternDecl() && !Prev->getFriendObjectKind())
+        return false;
+
+    auto *FD = dyn_cast<FunctionDecl>(D);
+    if (!FD)
+      return true;
     for (auto *R = FD->getMostRecentDecl(); R; R = R->getPreviousDecl()) {
       if (!R->getReturnType()->isUndeducedType() &&
           Meta.HasSatisfiedConstraints(R))
@@ -1469,10 +1474,27 @@ static bool isReflectableDecl(MetaActions &Meta, ASTContext &C, Decl *D) {
     return false;
   }
 
-  if (isa<ClassTemplateSpecializationDecl, VarTemplateSpecializationDecl>(D))
-    return false;
-
   return D->getCanonicalDecl() == D;
+}
+
+// An out-of-line definition appears in its lexical context's list but
+// belongs to its semantic context. Apply the same filter on entry to each
+// namespace block as when stepping between declarations within the block.
+static Decl *nextMemberInContext(DeclContext *DC, Decl *D) {
+  while (true) {
+    while (D && D->getDeclContext() != DC)
+      D = D->getNextDeclInContext();
+    if (D)
+      return D;
+
+    auto *NS = dyn_cast<NamespaceDecl>(DC);
+    if (!NS)
+      return nullptr;
+    DC = NS->getPreviousDecl();
+    if (!DC)
+      return NS->getCanonicalDecl()->getLastMultDCSemaDecl();
+    D = *DC->decls_begin();
+  }
 }
 
 /// Filter non-reflectable members.
@@ -1485,9 +1507,11 @@ static Decl *findIterableMember(MetaActions &Meta, ASTContext &C, Decl *D,
     if (isReflectableDecl(Meta, C, D))
       return D;
 
-    // Handle the case where the first Decl is a LinkageSpecDecl.
-    if (auto *LSDecl = dyn_cast_or_null<LinkageSpecDecl>(D)) {
-      Decl *RecD = findIterableMember(Meta, C, *LSDecl->decls_begin(), true);
+    // Handle the case where the first Decl is a LinkageSpecDecl or ExportDecl.
+    if (auto *InnerDC = dyn_cast_or_null<DeclContext>(D);
+        InnerDC && isa<LinkageSpecDecl, ExportDecl>(D)) {
+      Decl *RecD = findIterableMember(
+          Meta, C, nextMemberInContext(InnerDC, *InnerDC->decls_begin()), true);
       if (RecD) return RecD;
     }
   }
@@ -1496,43 +1520,23 @@ static Decl *findIterableMember(MetaActions &Meta, ASTContext &C, Decl *D,
     DeclContext *DC = D->getDeclContext();  // note: SemanticDC
 
     if (D->getLexicalDeclContext() == DC) {
-      // Get the next declaration in the DeclContext.
-      //
-      // Explicit specializations of templates are created with the DeclContext
-      // of the template from which they're instantiated, but they end up in the
-      // DeclContext within which they're declared. We therefore skip over any
-      // declarations whose DeclContext is different from the previous Decl;
-      // otherwise, we may inadvertently break the chain of redeclarations in
-      // difficult to predit ways.
-      do {
-        D = D->getNextDeclInContext();
-      } while (D && D->getDeclContext() != DC);
-
-      // In the case of namespaces, walk the redeclaration chain.
-      if (auto *NSDecl = dyn_cast<NamespaceDecl>(DC)) {
-        while (!D && NSDecl) {
-          NSDecl = NSDecl->getPreviousDecl();
-          D = NSDecl ? *NSDecl->decls_begin() : nullptr;
-        }
-
-        if (!D) {
-          auto *Canonical = cast<NamespaceDecl>(DC->getPrimaryContext());
-          D = Canonical->getLastMultDCSemaDecl();
-        }
-      }
+      D = nextMemberInContext(DC, D->getNextDeclInContext());
     } else {
       D = D->getPrevMultDCDeclInSemaContext();
     }
 
-    // We need to recursively descend into LinkageSpecDecls to iterate over the
-    // members declared therein (e.g., `extern "C"` blocks).
-    if (auto *LSDecl = dyn_cast_or_null<LinkageSpecDecl>(D)) {
-      Decl *RecD = findIterableMember(Meta, C, *LSDecl->decls_begin(), true);
+    // We need to recursively descend into LinkageSpecDecls and ExportDecls to
+    // iterate over the members declared therein (e.g., `extern "C"` or
+    // `export` blocks).
+    if (auto *InnerDC = dyn_cast_or_null<DeclContext>(D);
+        InnerDC && isa<LinkageSpecDecl, ExportDecl>(D)) {
+      Decl *RecD = findIterableMember(
+          Meta, C, nextMemberInContext(InnerDC, *InnerDC->decls_begin()), true);
       if (RecD) return RecD;
     }
 
-    // Pop back out of a recursively entered LinkageSpecDecl.
-    if (!D && isa<LinkageSpecDecl>(DC))
+    // Pop back out of a recursively entered LinkageSpecDecl or ExportDecl.
+    if (!D && isa<LinkageSpecDecl, ExportDecl>(DC))
       return findIterableMember(Meta, C, cast<Decl>(DC), false);
   } while (D && !isReflectableDecl(Meta, C, D));
 
@@ -2416,8 +2420,9 @@ bool get_begin_member_decl_of(APValue &Result, ASTContext &C, MetaActions &Meta,
       NS = A->getNamespace();
 
     DeclContext *DC = cast<DeclContext>(NS->getMostRecentDecl());
+    Decl *First = nextMemberInContext(DC, *DC->decls_begin());
 
-    Decl *beginMember = findIterableMember(Meta, C, *DC->decls_begin(), true);
+    Decl *beginMember = findIterableMember(Meta, C, First, true);
     if (!beginMember)
       return SetAndSucceed(Result, Sentinel);
     return SetAndSucceed(Result,
@@ -2505,6 +2510,10 @@ bool map_decl_to_entity(APValue &Result, ASTContext &C, MetaActions &Meta,
     QualType QT = C.getTypeDeclType(TyDecl);
     return SetAndSucceed(Result, makeReflection(QT));
   }
+  // Keep the iteration cursor on the written declaration, but give the
+  // caller the same entity as a direct reflection of the function.
+  if (auto *FD = dyn_cast<FunctionDecl>(D))
+    D = FD->getCanonicalDecl();
   return SetAndSucceed(Result, makeReflection(D));
 }
 
@@ -3509,10 +3518,8 @@ bool substitute(APValue &Result, ASTContext &C, MetaActions &Meta,
     expandTemplateArgPacks(ExpandedTArgs, TArgs);
 
     VarDecl *Spec = Meta.Substitute(VTD, TArgs, Range.getBegin());
-    assert(Spec && "substitution failed after validating arguments?");
-
-    APValue RV = makeReflection(Spec);
-    //C.recordCachedSubstitution(SubstitutionHash, RV);
+    if (!Spec)
+      return NoDiagnose ? ElideDiagnosis() : true;
     return SetAndSucceed(Result, makeReflection(Spec));
   }
   if (auto *CD = dyn_cast<ConceptDecl>(TDecl)) {
@@ -4799,9 +4806,8 @@ bool has_complete_definition(APValue &Result, ASTContext &C, MetaActions &Meta,
   case ReflectionKind::DataMemberSpec:
   case ReflectionKind::Annotation:
   case ReflectionKind::Attribute:
-    break;
   case ReflectionKind::EntityProxy:
-    llvm_unreachable("proxies should already have been unwrapped");
+    break;
   }
 
   return SetAndSucceed(Result, makeBool(C, result));
@@ -4840,9 +4846,8 @@ bool is_enumerable_type(APValue &Result, ASTContext &C, MetaActions &Meta,
   case ReflectionKind::DataMemberSpec:
   case ReflectionKind::Annotation:
   case ReflectionKind::Attribute:
-    break;
   case ReflectionKind::EntityProxy:
-    llvm_unreachable("proxies should already have been unwrapped");
+    break;
   }
 
   return SetAndSucceed(Result, makeBool(C, result));
@@ -6499,16 +6504,38 @@ bool get_ith_annotation_of(APValue &Result, ASTContext &C, MetaActions &Meta,
   assert(Args[0]->getType()->isReflectionType());
   assert(ResultTy == C.MetaInfoTy);
 
-  auto findAnnotation = [&](Decl *D, size_t idx, APValue Sentinel) {
-    D = D ? D->getMostRecentDecl() : D;
+  auto findAnnotation = [&](Decl *D, size_t idx, APValue Sentinel,
+                            std::optional<unsigned> ParamIndex = std::nullopt) {
+    // Redeclaration chains run backwards. Enumerate reachable declarations
+    // in declaration order, retaining separately written and injected attrs.
+    SmallVector<Decl *, 4> Decls;
+    for (D = D ? D->getMostRecentDecl() : nullptr; D; D = D->getPreviousDecl()) {
+      // Function parameters correspond by position, not by name. Their
+      // declarations are not linked; reachability belongs to the function.
+      Decl *Subject = D;
+      if (ParamIndex) {
+        auto *FD = cast<FunctionDecl>(D);
+        if (*ParamIndex >= FD->getNumParams())
+          continue;
+        Subject = FD->getParamDecl(*ParamIndex);
+      }
+      auto *ND = dyn_cast<NamedDecl>(D);
+      if (Subject->hasAttrs() && (!ND || Meta.IsReachable(ND)))
+        Decls.push_back(Subject);
+    }
 
-    while (D) {
-      auto Annots = D->attrs();
-      for (auto It = Annots.begin(); It != Annots.end(); ++It)
-        if (isa<CXX26AnnotationAttr>(*It))
-          if (idx-- == 0)
-            return makeReflection(dyn_cast<CXX26AnnotationAttr>(*It));
-      D = D->getPreviousDecl();
+    // All declarations in this chain already name the same entity. Only
+    // instantiated annotations can recur via independent copies of a pattern.
+    llvm::SmallDenseSet<std::pair<Decl *, unsigned>, 4> Seen;
+    for (Decl *Redecl : llvm::reverse(Decls)) {
+      for (auto *A : Redecl->specific_attrs<CXX26AnnotationAttr>()) {
+        if (Decl *Pattern = A->getPatternDecl();
+            Pattern && Decls.size() > 1 &&
+            !Seen.insert({Pattern, A->getPatternIndex()}).second)
+          continue;
+        if (idx-- == 0)
+          return makeReflection(A);
+      }
     }
     return Sentinel;
   };
@@ -6550,6 +6577,13 @@ bool get_ith_annotation_of(APValue &Result, ASTContext &C, MetaActions &Meta,
 
     return SetAndSucceed(Result, findAnnotation(D, idx, Sentinel));
   }
+  case ReflectionKind::Parameter: {
+    auto *Param = RV.getReflectedParameter();
+    if (auto *FD = dyn_cast<FunctionDecl>(Param->getDeclContext()))
+      return SetAndSucceed(Result, findAnnotation(FD, idx, Sentinel,
+                                                  Param->getFunctionScopeIndex()));
+    return SetAndSucceed(Result, findAnnotation(Param, idx, Sentinel));
+  }
   // Disallow reflecting annotations of unspecialized templates, as they might
   // contain a dependent name.
   case ReflectionKind::Template: /*{
@@ -6561,7 +6595,6 @@ bool get_ith_annotation_of(APValue &Result, ASTContext &C, MetaActions &Meta,
   case ReflectionKind::Object:
   case ReflectionKind::Value:
   case ReflectionKind::BaseSpecifier:
-  case ReflectionKind::Parameter:
   case ReflectionKind::DataMemberSpec:
   case ReflectionKind::Annotation:
   case ReflectionKind::Attribute:

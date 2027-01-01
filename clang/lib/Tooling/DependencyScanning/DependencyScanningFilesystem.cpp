@@ -40,45 +40,46 @@ DependencyScanningWorkerFilesystem::readFile(StringRef Filename) {
   return TentativeEntry(Stat, std::move(Buffer));
 }
 
-bool DependencyScanningWorkerFilesystem::ensureDirectiveTokensArePopulated(
-    EntryRef Ref) {
-  auto &Entry = Ref.Entry;
+std::optional<ArrayRef<dependency_directives_scan::Directive>>
+DependencyScanningWorkerFilesystem::getDirectiveTokens(
+    StringRef Path, llvm::sys::fs::UniqueID UID) {
+  // Keep the common case local. Never open Path below the overlay: offsets
+  // scanned from a shadowed file do not refer to the lexer's buffer.
+  SmallString<256> PathBuf;
+  const CachedFileSystemEntry *Entry = nullptr;
+  if (auto Name = tryGetFilenameForLookup(Path, PathBuf))
+    Entry = LocalCache.findEntryByFilename(*Name);
+  if (!Entry || Entry->isError() || Entry->getUniqueID() != UID)
+    Entry = SharedCache.getShardForUID(UID).findEntryByUID(UID);
+  if (!Entry || Entry->isDirectory())
+    return std::nullopt;
 
-  if (Entry.isError() || Entry.isDirectory())
-    return false;
+  return Entry->getDirectiveTokens();
+}
 
-  CachedFileContents *Contents = Entry.getCachedContents();
+std::optional<ArrayRef<dependency_directives_scan::Directive>>
+CachedFileSystemEntry::getDirectiveTokens() const {
   assert(Contents && "contents not initialized");
-
-  // Double-checked locking.
-  if (Contents->DepDirectives.load())
-    return true;
-
-  std::lock_guard<std::mutex> GuardLock(Contents->ValueLock);
-
-  // Double-checked locking.
-  if (Contents->DepDirectives.load())
-    return true;
-
-  SmallVector<dependency_directives_scan::Directive, 64> Directives;
-  // Scan the file for preprocessor directives that might affect the
-  // dependencies.
-  if (scanSourceForDependencyDirectives(Contents->Original->getBuffer(),
-                                        Contents->DepDirectiveTokens,
-                                        Directives)) {
-    Contents->DepDirectiveTokens.clear();
-    // FIXME: Propagate the diagnostic if desired by the client.
-    Contents->DepDirectives.store(new std::optional<DependencyDirectivesTy>());
-    return false;
+  auto *Directives = Contents->DepDirectives.load();
+  if (!Directives) {
+    std::lock_guard<std::mutex> GuardLock(Contents->ValueLock);
+    Directives = Contents->DepDirectives.load();
+    if (!Directives) {
+      auto *Result = new std::optional<DependencyDirectivesTy>(std::in_place);
+      if (scanSourceForDependencyDirectives(Contents->Original->getBuffer(),
+                                            Contents->DepDirectiveTokens,
+                                            **Result)) {
+        Contents->DepDirectiveTokens.clear();
+        Result->reset();
+      }
+      // Publish only after both directives and their backing tokens are ready.
+      Contents->DepDirectives.store(Result);
+      Directives = Result;
+    }
   }
-
-  // This function performed double-checked locking using `DepDirectives`.
-  // Assigning it must be the last thing this function does, otherwise other
-  // threads may skip the critical section (`DepDirectives != nullptr`), leading
-  // to a data race.
-  Contents->DepDirectives.store(
-      new std::optional<DependencyDirectivesTy>(std::move(Directives)));
-  return true;
+  if (!*Directives)
+    return std::nullopt;
+  return ArrayRef<dependency_directives_scan::Directive>(**Directives);
 }
 
 DependencyScanningFilesystemSharedCache::

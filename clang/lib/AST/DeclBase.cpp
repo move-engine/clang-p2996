@@ -1035,6 +1035,12 @@ void Decl::dropAttrs() {
 }
 
 void Decl::addAttr(Attr *A) {
+  if (auto *Annotation = dyn_cast<CXX26AnnotationAttr>(A);
+      Annotation && !Annotation->getOccurrenceDecl()) {
+    // Count annotations only: other attributes can be inherited or removed.
+    Annotation->setOccurrence(
+        this, llvm::range_size(specific_attrs<CXX26AnnotationAttr>()));
+  }
   if (!hasAttrs()) {
     setAttrs(AttrVec(1, A));
     return;
@@ -1112,13 +1118,13 @@ bool Decl::AccessDeclContextCheck() const {
   // 3. this is a non-type template parameter
   // 4. the context is not a record
   // 5. it's invalid
-  // 6. it's a C++0x static_assert.
+  // 6. it's a static_assert or consteval block, neither of which declares a member.
   // 7. it's a block literal declaration
   // 8. it's a temporary with lifetime extended due to being default value.
   if (isa<TranslationUnitDecl>(this) || isa<TemplateTypeParmDecl>(this) ||
       isa<NonTypeTemplateParmDecl>(this) || !getDeclContext() ||
       !isa<CXXRecordDecl>(getDeclContext()) || isInvalidDecl() ||
-      isa<StaticAssertDecl>(this) || isa<BlockDecl>(this) ||
+      isa<StaticAssertDecl, ConstevalBlockDecl, BlockDecl>(this) ||
       // FIXME: a ParmVarDecl can have ClassTemplateSpecialization
       // as DeclContext (?).
       isa<ParmVarDecl>(this) ||

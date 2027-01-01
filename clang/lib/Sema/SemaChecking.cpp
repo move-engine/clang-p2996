@@ -1926,6 +1926,67 @@ static ExprResult BuiltinLaunder(Sema &S, CallExpr *TheCall) {
   return TheCall;
 }
 
+static ExprResult BuiltinStartLifetimeAsArray(Sema &S, CallExpr *Call) {
+  if (S.checkArgCount(Call, 2))
+    return ExprError();
+
+  ASTContext &Ctx = S.getASTContext();
+  const llvm::Triple &Triple = Ctx.getTargetInfo().getTriple();
+  if (Triple.getArch() != llvm::Triple::x86_64 || !Triple.isOSLinux() ||
+      Ctx.getIntWidth(Ctx.getSizeType()) != 64) {
+    S.Diag(Call->getBeginLoc(), diag::err_builtin_target_unsupported)
+        << Call->getSourceRange();
+    return ExprError();
+  }
+
+  ExprResult Ptr = S.DefaultFunctionArrayLvalueConversion(Call->getArg(0));
+  if (Ptr.isInvalid())
+    return ExprError();
+  QualType PtrTy = Ptr.get()->getType();
+  QualType ElementTy =
+      PtrTy->isPointerType() ? PtrTy->getPointeeType() : QualType();
+  if (ElementTy.isNull() || !ElementTy->isObjectType() ||
+      ElementTy.hasAddressSpace()) {
+    S.Diag(Ptr.get()->getExprLoc(),
+           diag::err_builtin_start_lifetime_as_array_pointer);
+    return ExprError();
+  }
+  if (S.RequireCompleteType(Ptr.get()->getExprLoc(), ElementTy,
+                            diag::err_incomplete_type))
+    return ExprError();
+  if (ElementTy->isVariablyModifiedType() || ElementTy->isSizelessType() ||
+      Ctx.getTypeSizeInChars(ElementTy).isZero()) {
+    S.Diag(Ptr.get()->getExprLoc(),
+           diag::err_builtin_start_lifetime_as_array_element);
+    return ExprError();
+  }
+
+  ExprResult Count = S.DefaultLvalueConversion(Call->getArg(1));
+  if (Count.isInvalid())
+    return ExprError();
+  if (!Count.get()->getType()->isIntegralOrUnscopedEnumerationType()) {
+    S.Diag(Count.get()->getExprLoc(),
+           diag::err_builtin_start_lifetime_as_array_count);
+    return ExprError();
+  }
+  Count = S.tryConvertExprToType(Count.get(), Ctx.getSizeType());
+  if (Count.isInvalid())
+    return ExprError();
+
+  if (auto N = Count.get()->getIntegerConstantExpr(Ctx)) {
+    uint64_t ElementSize = Ctx.getTypeSizeInChars(ElementTy).getQuantity();
+    if (N->getZExtValue() > UINT64_MAX / ElementSize) {
+      S.Diag(Count.get()->getExprLoc(),
+             diag::err_builtin_start_lifetime_as_array_size);
+      return ExprError();
+    }
+  }
+  Call->setArg(0, Ptr.get());
+  Call->setArg(1, Count.get());
+  Call->setType(PtrTy);
+  return Call;
+}
+
 static ExprResult BuiltinIsWithinLifetime(Sema &S, CallExpr *TheCall) {
   if (S.checkArgCount(TheCall, 1))
     return ExprError();
@@ -2581,6 +2642,8 @@ Sema::CheckBuiltinFunctionCall(FunctionDecl *FDecl, unsigned BuiltinID,
   }
   case Builtin::BI__builtin_launder:
     return BuiltinLaunder(*this, TheCall);
+  case Builtin::BI__builtin_start_lifetime_as_array:
+    return BuiltinStartLifetimeAsArray(*this, TheCall);
   case Builtin::BI__builtin_is_within_lifetime:
     return BuiltinIsWithinLifetime(*this, TheCall);
   case Builtin::BI__builtin_trivially_relocate:

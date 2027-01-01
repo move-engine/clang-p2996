@@ -4611,9 +4611,12 @@ class SubstNonTypeTemplateParmExpr : public Expr {
   llvm::PointerIntPair<Decl *, 1, bool> AssociatedDeclAndRef;
 
   unsigned Index : 15;
-  unsigned PackIndex : 15;
   LLVM_PREFERRED_TYPE(bool)
   unsigned Final : 1;
+
+  // The position in an expanded pack is not bounded by the number of
+  // template parameters. Keep the full UnsignedOrNone representation.
+  unsigned PackIndex;
 
   explicit SubstNonTypeTemplateParmExpr(EmptyShell Empty)
       : Expr(SubstNonTypeTemplateParmExprClass, Empty) {}
@@ -4627,7 +4630,7 @@ public:
       : Expr(SubstNonTypeTemplateParmExprClass, Ty, ValueKind, OK_Ordinary),
         Replacement(Replacement),
         AssociatedDeclAndRef(AssociatedDecl, RefParam), Index(Index),
-        PackIndex(PackIndex.toInternalRepresentation()), Final(Final) {
+        Final(Final), PackIndex(PackIndex.toInternalRepresentation()) {
     assert(AssociatedDecl != nullptr);
     SubstNonTypeTemplateParmExprBits.NameLoc = Loc;
     setDependence(computeDependence(this));
@@ -4699,16 +4702,14 @@ class SubstNonTypeTemplateParmPackExpr : public Expr {
   /// parameter pack is instantiated with.
   const TemplateArgument *Arguments;
 
-  /// The number of template arguments in \c Arguments.
-  unsigned NumArguments : 15;
+  /// The number of template arguments in \c Arguments. This also supplies
+  /// the result of sizeof... when the pack is not expanded.
+  unsigned NumArguments;
 
   LLVM_PREFERRED_TYPE(bool)
   unsigned Final : 1;
 
   unsigned Index : 16;
-
-  /// The location of the non-type template parameter pack reference.
-  SourceLocation NameLoc;
 
   explicit SubstNonTypeTemplateParmPackExpr(EmptyShell Empty)
       : Expr(SubstNonTypeTemplateParmPackExprClass, Empty) {}
@@ -4736,14 +4737,20 @@ public:
   NonTypeTemplateParmDecl *getParameterPack() const;
 
   /// Retrieve the location of the parameter pack name.
-  SourceLocation getParameterPackLocation() const { return NameLoc; }
+  SourceLocation getParameterPackLocation() const {
+    return SubstNonTypeTemplateParmExprBits.NameLoc;
+  }
 
   /// Retrieve the template argument pack containing the substituted
   /// template arguments.
   TemplateArgument getArgumentPack() const;
 
-  SourceLocation getBeginLoc() const LLVM_READONLY { return NameLoc; }
-  SourceLocation getEndLoc() const LLVM_READONLY { return NameLoc; }
+  SourceLocation getBeginLoc() const LLVM_READONLY {
+    return getParameterPackLocation();
+  }
+  SourceLocation getEndLoc() const LLVM_READONLY {
+    return getParameterPackLocation();
+  }
 
   static bool classof(const Stmt *T) {
     return T->getStmtClass() == SubstNonTypeTemplateParmPackExprClass;
@@ -5454,6 +5461,11 @@ class CXXReflectExpr : public Expr {
   SourceLocation OperatorLoc;
   SourceRange OperandRange;
 
+  // Lookup can canonicalize the reflected value or erase the qualifier.
+  // Retain the written name separately from the value for source tools.
+  NamedDecl *NamedOperand = nullptr;
+  NestedNameSpecifierLoc QualifierLoc;
+
   CXXReflectExpr(const ASTContext &C, QualType ExprTy, APValue RV);
   CXXReflectExpr(const ASTContext &C, QualType ExprTy, Expr *DepSubExpr);
   CXXReflectExpr(EmptyShell Empty);
@@ -5489,6 +5501,12 @@ public:
   /// Returns location of the '^'-operator.
   SourceLocation getOperatorLoc() const { return OperatorLoc; }
   SourceRange getOperandRange() const { return OperandRange; }
+  NamedDecl *getNamedOperand() const { return NamedOperand; }
+  NestedNameSpecifierLoc getQualifierLoc() const { return QualifierLoc; }
+  void setNamedOperand(NamedDecl *D, NestedNameSpecifierLoc Qualifier) {
+    NamedOperand = D;
+    QualifierLoc = Qualifier;
+  }
 
   /// Sets the APValue operand.
   void setAPValue(APValue RV) {

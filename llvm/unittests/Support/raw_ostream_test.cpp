@@ -597,6 +597,23 @@ TEST(raw_ostreamTest, filePermissions) {
 }
 #endif
 
+TEST(raw_ostreamTest, discardBufferedOutputOnFailure) {
+  SmallString<64> Path;
+  int FD;
+  ASSERT_FALSE(sys::fs::createTemporaryFile("writer", "txt", FD, Path));
+  FileRemover Cleanup(Path);
+  {
+    raw_fd_ostream Original(FD, /*shouldClose=*/true);
+    Original << "original";
+  }
+  EXPECT_THAT_ERROR(writeToOutput(Path, [](raw_ostream &Out) -> Error {
+                      Out << "partial";
+                      return createStringError("generation failed");
+                    }),
+                    FailedWithMessage("generation failed"));
+  checkFileData(Path, "original");
+}
+
 TEST(raw_ostreamTest, writeToNonexistingPath) {
   StringRef FileName = "/_bad/_path";
   std::string ErrorMessage = toString(createFileError(

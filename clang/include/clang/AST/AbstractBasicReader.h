@@ -9,6 +9,7 @@
 #ifndef LLVM_CLANG_AST_ABSTRACTBASICREADER_H
 #define LLVM_CLANG_AST_ABSTRACTBASICREADER_H
 
+#include "clang/AST/Attr.h"
 #include "clang/AST/DeclTemplate.h"
 #include <optional>
 

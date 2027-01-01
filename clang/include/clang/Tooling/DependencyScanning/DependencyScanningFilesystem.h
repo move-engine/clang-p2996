@@ -91,16 +91,7 @@ public:
   /// \returns The scanned preprocessor directive tokens of the file that are
   /// used to speed up preprocessing, if available.
   std::optional<ArrayRef<dependency_directives_scan::Directive>>
-  getDirectiveTokens() const {
-    assert(!isError() && "error");
-    assert(!isDirectory() && "not a file");
-    assert(Contents && "contents not initialized");
-    if (auto *Directives = Contents->DepDirectives.load()) {
-      if (Directives->has_value())
-        return ArrayRef<dependency_directives_scan::Directive>(**Directives);
-    }
-    return std::nullopt;
-  }
+  getDirectiveTokens() const;
 
   /// \returns The error.
   std::error_code getError() const { return MaybeStat.getError(); }
@@ -348,11 +339,6 @@ public:
   }
 
   StringRef getContents() const { return Entry.getOriginalContents(); }
-
-  std::optional<ArrayRef<dependency_directives_scan::Directive>>
-  getDirectiveTokens() const {
-    return Entry.getDirectiveTokens();
-  }
 };
 
 /// A virtual file system optimized for the dependency discovery.
@@ -395,21 +381,10 @@ public:
   /// using the underlying filesystem.
   llvm::ErrorOr<EntryRef> getOrCreateFileSystemEntry(StringRef Filename);
 
-  /// Ensure the directive tokens are populated for this file entry.
-  ///
-  /// Returns true if the directive tokens are populated for this file entry,
-  /// false if not (i.e. this entry is not a file or its scan fails).
-  bool ensureDirectiveTokensArePopulated(EntryRef Entry);
-
-  /// \returns The scanned preprocessor directive tokens of the file that are
-  /// used to speed up preprocessing, if available.
+  /// Return directives for the file opened by the preprocessor. An overlay
+  /// may preserve the requested path while substituting a different file.
   std::optional<ArrayRef<dependency_directives_scan::Directive>>
-  getDirectiveTokens(const Twine &Path) {
-    if (llvm::ErrorOr<EntryRef> Entry = getOrCreateFileSystemEntry(Path.str()))
-      if (ensureDirectiveTokensArePopulated(*Entry))
-        return Entry->getDirectiveTokens();
-    return std::nullopt;
-  }
+  getDirectiveTokens(StringRef Path, llvm::sys::fs::UniqueID UID);
 
   /// Check whether \p Path exists. By default checks cached result of \c
   /// status(), and falls back on FS if unable to do so.

@@ -34,6 +34,7 @@
 #include "llvm/IR/IntrinsicsX86.h"
 #include "llvm/IR/MatrixBuilder.h"
 #include "llvm/Support/ConvertUTF.h"
+#include "llvm/Support/ModRef.h"
 #include "llvm/Support/ScopedPrinter.h"
 #include <optional>
 #include <utility>
@@ -4797,6 +4798,57 @@ RValue CodeGenFunction::EmitBuiltinExpr(const GlobalDecl GD, unsigned BuiltinID,
     if (TypeRequiresBuiltinLaunder(CGM, ArgTy))
       Ptr = Builder.CreateLaunderInvariantGroup(Ptr);
 
+    return RValue::get(Ptr);
+  }
+  case Builtin::BI__builtin_start_lifetime_as_array: {
+    // A clobber does not make two incompatible !tbaa tags legal. Require the
+    // prototype lane to emit no TBAA, including in callers and helpers.
+    if (!CGM.getCodeGenOpts().RelaxedAliasing ||
+        getLangOpts().Sanitize.hasOneOf(SanitizerKind::Thread |
+                                       SanitizerKind::Type)) {
+      CGM.getDiags().Report(
+          E->getExprLoc(), diag::err_fe_start_lifetime_as_array_strict_aliasing);
+      return RValue::get(PoisonValue::get(ConvertType(E->getType())));
+    }
+
+    Value *Ptr = EmitScalarExpr(E->getArg(0));
+    Value *Count = EmitScalarExpr(E->getArg(1));
+    BasicBlock *Done = nullptr;
+    if (auto *ConstantCount = dyn_cast<ConstantInt>(Count)) {
+      if (ConstantCount->isZero())
+        return RValue::get(Ptr);
+    } else {
+      BasicBlock *Begin = createBasicBlock("array.lifetime.begin");
+      Done = createBasicBlock("array.lifetime.done");
+      Builder.CreateCondBr(Builder.CreateIsNull(Count), Done, Begin);
+      EmitBlock(Begin);
+    }
+
+    auto ElementSize = getContext()
+                           .getTypeSizeInChars(E->getType()->getPointeeType())
+                           .getQuantity();
+    // The caller must supply a valid extent that is representable in size_t.
+    Value *Bytes = Builder.CreateNUWMul(
+        Count, ConstantInt::get(Count->getType(), ElementSize),
+        "array.lifetime.bytes");
+
+    // Keep this an untyped read/write boundary. LLVM cannot infer its precise
+    // extent from Bytes; conservatively cover memory based on Ptr, not all
+    // memory. The empty template performs no machine memory access.
+    auto *Ty =
+        llvm::FunctionType::get(VoidTy, {Ptr->getType(), Bytes->getType()}, false);
+    auto *Barrier =
+        llvm::InlineAsm::get(Ty, "", "r,r,~{memory}", /*hasSideEffects=*/true);
+    auto *Boundary = Builder.CreateCall(Barrier, {Ptr, Bytes});
+    Boundary->addParamAttr(0, llvm::Attribute::getWithCaptureInfo(
+                                  getLLVMContext(), CaptureInfo::none()));
+    Boundary->setDoesNotThrow();
+    Boundary->setMemoryEffects(
+        MemoryEffects::argMemOnly() |
+        MemoryEffects::inaccessibleMemOnly(ModRefInfo::Mod));
+
+    if (Done)
+      EmitBlock(Done);
     return RValue::get(Ptr);
   }
   case Builtin::BI__sync_fetch_and_add:

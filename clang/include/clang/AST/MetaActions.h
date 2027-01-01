@@ -101,6 +101,8 @@ public:
   // constraints). Otherwise, 'true'.
   virtual bool EnsureInstantiated(Decl *D, SourceRange Range) = 0;
 
+  virtual bool IsReachable(const NamedDecl *D) = 0;
+
   // Ensures that any implicit members of 'RD' have been declared.
   virtual void EnsureDeclarationOfImplicitMembers(CXXRecordDecl *RD) = 0;
 

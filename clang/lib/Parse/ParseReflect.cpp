@@ -20,6 +20,7 @@
 #include "clang/Sema/EnterExpressionEvaluationContext.h"
 #include "clang/Sema/Ownership.h"
 #include "clang/Sema/ParsedAttr.h"
+#include "clang/Sema/SemaCodeCompletion.h"
 using namespace clang;
 
 ExprResult Parser::ParseCXXReflectExpression(SourceLocation OpLoc) {
@@ -29,8 +30,16 @@ ExprResult Parser::ParseCXXReflectExpression(SourceLocation OpLoc) {
   EnterExpressionEvaluationContext EvalContext(
         Actions, Sema::ExpressionEvaluationContext::ReflectionContext);
 
-  // Parse a leading nested-name-specifier, e.g.,
-  //
+  // A reflection operand can name a value as well as a type. Complete it
+  // before tentative type parsing or error recovery narrows the lookup.
+  if (Tok.is(tok::code_completion)) {
+    cutOffParsing();
+    Actions.CodeCompletion().CodeCompleteOrdinaryName(
+        getCurScope(), SemaCodeCompletion::PCC_Expression);
+    return ExprError();
+  }
+
+  // Qualified completion is handled while parsing the scope specifier.
   CXXScopeSpec SS;
   if (ParseOptionalCXXScopeSpecifier(SS, /*ObjectType=*/nullptr,
                                      /*ObjectHasErrors=*/false,
@@ -63,9 +72,16 @@ ExprResult Parser::ParseCXXReflectExpression(SourceLocation OpLoc) {
       if (UnqualName.getKind() == UnqualifiedIdKind::IK_TemplateId &&
           UnqualName.TemplateId->Kind == TNK_Type_template)
         AssumeType = true;
-      else if (Tok.isOneOf(tok::l_square, tok::l_paren, tok::star, tok::amp,
-                           tok::ampamp, tok::kw_const, tok::kw_volatile,
-                           tok::kw_restrict))
+      else if (Tok.isOneOf(tok::star, tok::amp, tok::ampamp)) {
+        // A pointer or reference declarator can only follow a type. In
+        // particular, in "r == ^^T::member && cond" an unknown dependent
+        // member is not a type without 'typename'.
+        AssumeType = UnqualName.getKind() == UnqualifiedIdKind::IK_Identifier &&
+                     Actions.getTypeName(*UnqualName.Identifier,
+                                         UnqualName.StartLocation,
+                                         getCurScope(), &SS);
+      } else if (Tok.isOneOf(tok::l_square, tok::l_paren, tok::kw_const,
+                             tok::kw_volatile, tok::kw_restrict))
         AssumeType = true;
 
       if (!AssumeType) {

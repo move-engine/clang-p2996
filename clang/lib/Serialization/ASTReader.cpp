@@ -8396,6 +8396,14 @@ bool ASTReader::LoadExternalSpecializationsImpl(
   if (It == SpecLookups.end())
     return false;
 
+  Deserializing LookupResults(this);
+  auto HashValue = StableHashForTemplateArguments(TemplateArgs);
+
+  // Snapshot the IDs before printing the trace name as well as before GetDecl.
+  // Deciding whether to print an inline namespace can look up other templates
+  // in its parent and invalidate the SpecLookups iterator.
+  auto Infos = It->second.Table.find(HashValue);
+
   llvm::TimeTraceScope TimeScope("Load External Specializations for ", [&] {
     std::string Name;
     llvm::raw_string_ostream OS(Name);
@@ -8404,13 +8412,6 @@ bool ASTReader::LoadExternalSpecializationsImpl(
                              /*Qualified=*/true);
     return Name;
   });
-
-  Deserializing LookupResults(this);
-  auto HashValue = StableHashForTemplateArguments(TemplateArgs);
-
-  // Get Decl may violate the iterator from SpecLookups
-  llvm::SmallVector<serialization::reader::LazySpecializationInfo, 8> Infos =
-      It->second.Table.find(HashValue);
 
   bool NewSpecsFound = false;
   for (auto &Info : Infos) {
@@ -12978,6 +12979,15 @@ void ASTRecordReader::readOpenACCClauseList(
     MutableArrayRef<const OpenACCClause *> Clauses) {
   for (unsigned I = 0; I < Clauses.size(); ++I)
     Clauses[I] = readOpenACCClause();
+}
+
+void ASTRecordReader::readCXX26AnnotationAttr(CXX26AnnotationAttr *A) {
+  A->setValue(readAPValue());
+  A->setEqLoc(readSourceLocation());
+  Decl *Owner = readDecl();
+  A->setOccurrence(Owner, readUInt32());
+  Decl *Pattern = readDecl();
+  A->setPattern(Pattern, readUInt32());
 }
 
 void ASTRecordReader::readOpenACCRoutineDeclAttr(OpenACCRoutineDeclAttr *A) {

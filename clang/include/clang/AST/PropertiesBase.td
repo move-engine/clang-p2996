@@ -491,6 +491,14 @@ let Class = PropertyTypeCase<APValue, "Reflection"> in {
     let Conditional = [{ depth > 0 }];
     let Read = [{ base }];
   }
+  def : Property<"annotationOwner", DeclRef> {
+    let Conditional = [{ kind == ReflectionKind::Annotation }];
+    let Read = [{ base.getReflectedAnnotation()->getOccurrenceDecl() }];
+  }
+  def : Property<"annotationIndex", UInt32> {
+    let Conditional = [{ kind == ReflectionKind::Annotation }];
+    let Read = [{ base.getReflectedAnnotation()->getOccurrenceIndex() }];
+  }
   def : Property<"baseDecl", ValueDeclRef> {
     let Conditional = [{ kind == ReflectionKind::Declaration }];
     let Read = [{ base.getReflectedDecl() }];
@@ -569,6 +577,18 @@ let Class = PropertyTypeCase<APValue, "Reflection"> in {
     case ReflectionKind::Declaration:
       V = APValue(kind, *baseDecl);
       break;
+    case ReflectionKind::Annotation: {
+      // Restore a reference into the original declaration, not a new attr.
+      unsigned Index = *annotationIndex;
+      for (auto *A : (*annotationOwner)->specific_attrs<CXX26AnnotationAttr>()) {
+        if (Index-- == 0) {
+          V = APValue(kind, A);
+          break;
+        }
+      }
+      assert(V.isReflectedAnnotation() && "invalid annotation reference");
+      break;
+    }
     case ReflectionKind::Template:
       V = APValue(kind, (*baseTemplate).getAsVoidPointer());
       break;

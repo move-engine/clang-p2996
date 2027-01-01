@@ -476,6 +476,9 @@ void ASTStmtWriter::VisitCXXReflectExpr(CXXReflectExpr *E) {
   } else {
     Record.AddAPValue(E->getReflection());
     Record.AddSourceRange(E->getOperandRange());
+    Record.AddDeclRef(E->getNamedOperand());
+    if (E->getNamedOperand())
+      Record.AddNestedNameSpecifierLoc(E->getQualifierLoc());
   }
   Code = serialization::EXPR_REFLECT;
 }
@@ -551,8 +554,9 @@ void ASTStmtWriter::VisitCXXExpansionStmt(CXXExpansionStmt *S) {
   Record.AddStmt(S->getSizeExpr());
   Record.AddStmt(S->getBody());
 
-  Record.writeUInt32(S->getNumInstantiations());
-  for (size_t k = 0; k < S->getNumInstantiations(); ++k)
+  unsigned NumInsts = S->hasDependentSize() ? 0 : S->getNumInstantiations();
+  Record.writeUInt32(NumInsts);
+  for (size_t k = 0; k < NumInsts; ++k)
     Record.AddStmt(S->getInstantiation(k));
 }
 
@@ -565,7 +569,7 @@ void ASTStmtWriter::VisitCXXIndeterminateExpansionStmt(
 
 void ASTStmtWriter::VisitCXXIterableExpansionStmt(CXXIterableExpansionStmt *S) {
   VisitCXXExpansionStmt(S);
-  Record.writeUInt32(S->getNumInstantiations());
+  Record.writeUInt32(S->hasDependentSize() ? 0 : S->getNumInstantiations());
 
   Code = serialization::STMT_ITERABLE_EXPANSION;
 }

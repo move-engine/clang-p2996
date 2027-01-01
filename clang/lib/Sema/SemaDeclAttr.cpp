@@ -2181,6 +2181,11 @@ static void handleAttrWithMessage(Sema &S, Decl *D, const ParsedAttr &AL) {
 
 /// Handle an annotation (C++2c).
 static void handleCXX2CAnnotation(Sema &S, Decl *D, const ParsedAttr &AL) {
+  if (auto *A = AL.getAnnotation()) {
+    D->addAttr(A);
+    return;
+  }
+
   Expr *CE = AL.getArgAsExpr(0);
   if (CE->isLValue()) {
     if (CE->getType()->isRecordType()) {
@@ -2230,6 +2235,7 @@ static void handleCXX2CAnnotation(Sema &S, Decl *D, const ParsedAttr &AL) {
   auto *Annot = CXX26AnnotationAttr::Create(S.Context, CE, AL);
   Annot->setValue(Result.Val);
   Annot->setEqLoc(AL.getLoc());
+  AL.setAnnotation(Annot);
   D->addAttr(Annot);
 }
 

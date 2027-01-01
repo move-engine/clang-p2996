@@ -5163,3 +5163,12 @@ def CountedByRef : Builtin {
   let Attributes = [NoThrow, CustomTypeChecking];
   let Prototype = "int(...)";
 }
+
+// The pointer's pointee type supplies the complete array element type and cv
+// qualifiers. A positive count starts an array of that many elements without
+// accessing the storage; zero starts no lifetime. Do not mark this pure.
+def StartLifetimeAsArray : LangBuiltin<"CXX_LANG"> {
+  let Spellings = ["__builtin_start_lifetime_as_array"];
+  let Attributes = [NoThrow, CustomTypeChecking];
+  let Prototype = "void*(void*, size_t)";
+}

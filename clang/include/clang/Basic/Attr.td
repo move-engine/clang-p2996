@@ -1006,12 +1006,20 @@ def AnnotateType : TypeAttr {
 }
 
 def CXX26Annotation : InheritableParamAttr {
+  let HasCustomSerialization = 1;
   let Spellings = [];
   let Args = [ExprArgument<"Arg">];
   let AdditionalMembers = [{
 private:
   APValue Value;
   SourceLocation EqLoc;
+
+  // The declaration and annotation ordinal identify an occurrence even when
+  // its expression and value are identical to those of another annotation.
+  Decl *Owner = nullptr;
+  unsigned Ordinal = 0;
+  Decl *Pattern = nullptr;
+  unsigned PatternOrdinal = 0;
 
 public:
   static CXX26AnnotationAttr *Create(ASTContext &Ctx, \
@@ -1029,6 +1037,24 @@ public:
 
   SourceLocation getEqLoc() const { return EqLoc; }
   void setEqLoc(SourceLocation Loc) { EqLoc = Loc; }
+
+  Decl *getOccurrenceDecl() const { return Owner; }
+  unsigned getOccurrenceIndex() const { return Ordinal; }
+  void setOccurrence(Decl *D, unsigned I) {
+    Owner = D;
+    Ordinal = I;
+  }
+
+  Decl *getPatternDecl() const { return Pattern; }
+  unsigned getPatternIndex() const { return PatternOrdinal; }
+  void setPattern(Decl *D, unsigned I) {
+    Pattern = D;
+    PatternOrdinal = I;
+  }
+  bool isInstantiationOf(const CXX26AnnotationAttr *A) const {
+    return Pattern && Pattern == A->getOccurrenceDecl() &&
+           PatternOrdinal == A->getOccurrenceIndex();
+  }
   }];
 
   let AdditionalInstantiationStmts = [{
@@ -1039,6 +1065,10 @@ public:
 
     Result->setValue(V.Val);
     Result->setEqLoc(A->getEqLoc());
+    if (Decl *Pattern = A->getPatternDecl())
+      Result->setPattern(Pattern, A->getPatternIndex());
+    else
+      Result->setPattern(A->getOccurrenceDecl(), A->getOccurrenceIndex());
   }];
 
   let HasCustomParsing = 1;

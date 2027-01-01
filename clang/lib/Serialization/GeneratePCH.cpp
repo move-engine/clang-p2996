@@ -126,15 +126,26 @@ void CXX20ModulesGenerator::HandleTranslationUnit(ASTContext &Ctx) {
     return;
 
   std::error_code EC;
-  auto OS = std::make_unique<llvm::raw_fd_ostream>(getOutputFile(), EC);
+  llvm::raw_fd_ostream OS(getOutputFile(), EC);
   if (EC) {
+    getBufferPtr()->IsComplete = false;
     getDiagnostics().Report(diag::err_fe_unable_to_open_output)
         << getOutputFile() << EC.message() << "\n";
     return;
   }
 
-  *OS << getBufferPtr()->Data;
-  OS->flush();
+  OS << getBufferPtr()->Data;
+  OS.flush();
+  if (auto WriteError = OS.error()) {
+    // Report the failure to the compiler client instead of terminating
+    // the embedding process from raw_fd_ostream's destructor.
+    OS.clear_error();
+    getBufferPtr()->IsComplete = false;
+    auto &Diags = getDiagnostics();
+    Diags.Report(Diags.getCustomDiagID(DiagnosticsEngine::Error,
+                                       "cannot write module file '%0': %1"))
+        << getOutputFile() << WriteError.message();
+  }
 }
 
 void CXX20ModulesGenerator::anchor() {}

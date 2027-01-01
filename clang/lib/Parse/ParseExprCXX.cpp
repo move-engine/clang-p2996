@@ -2020,28 +2020,27 @@ Parser::ParseCXXCondition(StmtResult *InitStmt, SourceLocation Loc,
       return ParseCXXCondition(nullptr, Loc, CK, MissingOK);
     }
 
-    ExprResult Expr = [&] {
+    ExprResult Expr;
+    {
+      // Keep the condition's temporaries until the contextual conversion
+      // to bool has been checked. Popping this context discards cleanups.
       EnterExpressionEvaluationContext Eval(
           Actions, Sema::ExpressionEvaluationContext::ImmediateFunctionContext,
           /*LambdaContextDecl=*/nullptr,
           /*ExprContext=*/Sema::ExpressionEvaluationContextRecord::EK_Other,
           /*ShouldEnter=*/CK == Sema::ConditionKind::ConstexprIf);
-      // Parse the expression.
-      return ParseExpression(); // expression
-    }();
-
-    if (Expr.isInvalid())
-      return Sema::ConditionError();
-
-    if (InitStmt && Tok.is(tok::semi)) {
-      WarnOnInit();
-      *InitStmt = Actions.ActOnExprStmt(Expr.get());
-      ConsumeToken();
-      return ParseCXXCondition(nullptr, Loc, CK, MissingOK);
+      Expr = ParseExpression();
+      if (Expr.isInvalid())
+        return Sema::ConditionError();
+      if (!InitStmt || Tok.isNot(tok::semi))
+        return Actions.ActOnCondition(getCurScope(), Loc, Expr.get(), CK,
+                                      MissingOK);
     }
 
-    return Actions.ActOnCondition(getCurScope(), Loc, Expr.get(), CK,
-                                  MissingOK);
+    WarnOnInit();
+    *InitStmt = Actions.ActOnExprStmt(Expr.get());
+    ConsumeToken();
+    return ParseCXXCondition(nullptr, Loc, CK, MissingOK);
   }
 
   case ConditionOrInitStatement::InitStmtDecl: {

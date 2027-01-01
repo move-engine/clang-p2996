@@ -4421,6 +4421,9 @@ ExprResult Sema::CheckCXXBooleanCondition(Expr *CondExpr, bool IsConstexpr) {
   if (!IsConstexpr || E.isInvalid() || E.get()->isValueDependent())
     return E;
 
+  // The converted condition is a full-expression. Run temporary destructors
+  // before checking for allocations that escape constant evaluation.
+  E = MaybeCreateExprWithCleanups(E);
   // FIXME: Return this value to the caller so they don't need to recompute it.
   llvm::APSInt Cond;
   E = VerifyIntegerConstantExpression(
@@ -7569,7 +7572,8 @@ static void CheckIfAnyEnclosingLambdasMustCaptureAnyPotentialCaptures(
   assert(S.CurContext->isDependentContext());
 #ifndef NDEBUG
   DeclContext *DC = S.CurContext;
-  while (isa_and_nonnull<CapturedDecl>(DC))
+  while (isa_and_nonnull<CapturedDecl>(DC) ||
+         isa_and_nonnull<ExpansionStmtDecl>(DC))
     DC = DC->getParent();
   assert(
       (CurrentLSI->CallOperator == DC || !CurrentLSI->AfterParameterList) &&
@@ -7593,8 +7597,10 @@ static void CheckIfAnyEnclosingLambdasMustCaptureAnyPotentialCaptures(
     //     (void) +x + a;
     //   };
     // }
+    // A splice operand is evaluated at translation time even if the call
+    // containing the splice still depends on a generic lambda's arguments.
     if (CurrentLSI->isVariableExprMarkedAsNonODRUsed(VarExpr) &&
-        !IsFullExprInstantiationDependent)
+        (!IsFullExprInstantiationDependent || Var->getType()->isReflectionType()))
       return;
 
     VarDecl *UnderlyingVar = Var->getPotentiallyDecomposedVarDecl();

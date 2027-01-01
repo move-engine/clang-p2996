@@ -370,7 +370,7 @@ public:
 
   std::optional<ArrayRef<dependency_directives_scan::Directive>>
   operator()(FileEntryRef File) override {
-    return DepFS->getDirectiveTokens(File.getName());
+    return DepFS->getDirectiveTokens(File.getName(), File.getUniqueID());
   }
 };
 
