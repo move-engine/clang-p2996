@@ -13,8 +13,10 @@
 #include "support/Path.h"
 #include "support/ThreadsafeFS.h"
 #include "clang/Tooling/CompilationDatabase.h"
+#include "llvm/ADT/StringMap.h"
 
 #include <memory>
+#include <optional>
 
 namespace clang {
 namespace clangd {
@@ -41,10 +43,21 @@ public:
   using CommandMangler =
       llvm::unique_function<void(tooling::CompileCommand &, PathRef) const>;
 
-  virtual std::vector<std::string> getRequiredModules(PathRef File) = 0;
-  virtual std::string getModuleNameForSource(PathRef File) = 0;
-  virtual std::string getSourceForModuleName(llvm::StringRef ModuleName,
-                                             PathRef RequiredSrcFile) = 0;
+  struct ModuleInfo {
+    std::optional<std::string> ModuleName;
+    std::vector<std::string> RequiredModules;
+  };
+
+  /// If supplied, scan the main file from this buffer instead of disk.
+  /// Other module units still come from the project filesystem.
+  /// A failed scan is not evidence that the file has no imports.
+  virtual std::optional<ModuleInfo>
+  getModuleInfo(PathRef File,
+                std::optional<llvm::StringRef> Contents = std::nullopt) = 0;
+  /// The selected compilation database identifies the provider namespace.
+  virtual std::shared_ptr<const tooling::CompilationDatabase> getProject() = 0;
+  /// Scan the selected files. An ambiguous name has an empty source path.
+  virtual llvm::StringMap<Path> scanProviders() = 0;
 
   virtual void setCommandMangler(CommandMangler Mangler) {}
 

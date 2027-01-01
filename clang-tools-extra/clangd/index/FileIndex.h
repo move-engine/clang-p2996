@@ -122,6 +122,9 @@ public:
   /// `indexMainDecls`.
   void updateMain(PathRef Path, ParsedAST &AST);
 
+  /// Withdraw a previous main-file snapshot when parsing fails.
+  void removeMain(PathRef Path);
+
   void profile(MemoryTree &MT) const;
 
 private:
@@ -136,6 +139,8 @@ private:
   // different PP states will be missing.
   FileSymbols PreambleSymbols;
   SwapIndex PreambleIndex;
+
+  void rebuildMainIndex();
 
   // Contains information from each file's main AST.
   // These are updated frequently (on file change), but are relatively small.

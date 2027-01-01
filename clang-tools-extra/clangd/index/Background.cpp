@@ -10,6 +10,7 @@
 #include "Compiler.h"
 #include "Config.h"
 #include "Headers.h"
+#include "ModulesBuilder.h"
 #include "SourceCode.h"
 #include "URI.h"
 #include "index/BackgroundIndexLoader.h"
@@ -77,13 +78,22 @@ llvm::SmallString<128> getAbsolutePath(const tooling::CompileCommand &Cmd) {
   return AbsolutePath;
 }
 
-bool shardIsStale(const LoadedShard &LS, llvm::vfs::FileSystem *FS) {
+bool shardIsStale(const LoadedShard &LS, llvm::vfs::FileSystem *FS,
+                  const GlobalCompilationDatabase &CDB) {
+  if (!LS.Shard || LS.HadErrors)
+    return true;
+  if (LS.AbsolutePath == LS.DependentTU) {
+    auto Current = CDB.getCompileCommand(LS.AbsolutePath);
+    const auto &Stored = LS.Shard->Cmd;
+    if (!Current || !Stored || Current->Directory != Stored->Directory ||
+        Current->CommandLine != Stored->CommandLine)
+      return true;
+  }
   auto Buf = FS->getBufferForFile(LS.AbsolutePath);
   if (!Buf) {
     vlog("Background-index: Couldn't read {0} to validate stored index: {1}",
          LS.AbsolutePath, Buf.getError().message());
-    // There is no point in indexing an unreadable file.
-    return false;
+    return true;
   }
   return digest(Buf->get()->getBuffer()) != LS.Digest;
 }
@@ -96,6 +106,8 @@ BackgroundIndex::BackgroundIndex(
     : SwapIndex(std::make_unique<MemIndex>()), TFS(TFS), CDB(CDB),
       IndexingPriority(Opts.IndexingPriority),
       ContextProvider(std::move(Opts.ContextProvider)),
+      Modules(Opts.EnableModules ? std::make_unique<ModulesBuilder>(CDB)
+                                 : nullptr),
       IndexedSymbols(IndexContents::All, Opts.SupportContainedRefs),
       Rebuilder(this, &IndexedSymbols, Opts.ThreadPoolSize),
       IndexStorageFactory(std::move(IndexStorageFactory)),
@@ -155,17 +167,46 @@ static llvm::StringRef filenameWithoutExtension(llvm::StringRef Path) {
   return Path.drop_back(llvm::sys::path::extension(Path).size());
 }
 
+void BackgroundIndex::filesChanged(llvm::ArrayRef<Path> Files) {
+  if (!Modules)
+    return;
+  auto Affected = Modules->filesChanged(Files);
+  {
+    std::lock_guard<std::mutex> Lock(RequestsMu);
+    for (const auto &File : Files)
+      if (Requests.contains(File))
+        Affected.insert(File);
+  }
+  for (auto &File : Affected)
+    Queue.push(indexFileTask(File.getKey().str()));
+}
+
 BackgroundQueue::Task BackgroundIndex::indexFileTask(std::string Path) {
   std::string Tag = filenameWithoutExtension(Path).str();
   uint64_t Key = llvm::xxh3_64bits(Path);
-  BackgroundQueue::Task T([this, Path(std::move(Path))] {
+  // StringMap entries have stable addresses and live until workers stop.
+  IndexRequest *Request;
+  {
+    std::lock_guard<std::mutex> Lock(RequestsMu);
+    Request = &Requests.try_emplace(Path).first->second;
+  }
+  {
+    std::lock_guard<std::mutex> Lock(Request->Mu);
+    ++Request->Generation;
+  }
+  BackgroundQueue::Task T([this, Path(std::move(Path)), Request] {
+    uint64_t Generation;
+    {
+      std::lock_guard<std::mutex> Lock(Request->Mu);
+      Generation = Request->Generation;
+    }
     std::optional<WithContext> WithProvidedContext;
     if (ContextProvider)
       WithProvidedContext.emplace(ContextProvider(Path));
     auto Cmd = CDB.getCompileCommand(Path);
     if (!Cmd)
       return;
-    if (auto Error = index(std::move(*Cmd)))
+    if (auto Error = index(std::move(*Cmd), *Request, Generation))
       elog("Indexing {0} failed: {1}", Path, std::move(Error));
   });
   T.QueuePri = IndexFile;
@@ -200,7 +241,7 @@ void BackgroundIndex::update(
     }
     const auto DigestIt = ShardVersionsSnapshot.find(*AbsPath);
     // File has different contents, or indexing was successful this time.
-    if (DigestIt == ShardVersionsSnapshot.end() ||
+    if (*AbsPath == MainFile || DigestIt == ShardVersionsSnapshot.end() ||
         DigestIt->getValue().Digest != IGN.Digest ||
         (DigestIt->getValue().HadErrors && !HadErrors))
       FilesToUpdate[IGN.URI] = {std::move(*AbsPath), IGN.Digest};
@@ -224,25 +265,27 @@ void BackgroundIndex::update(
     // We need to store shards before updating the index, since the latter
     // consumes slabs.
     // FIXME: Also skip serializing the shard if it is already up-to-date.
-    if (auto Error = IndexStorageFactory(Path)->storeShard(Path, *IF))
+    if (auto Error = IndexStorageFactory(Path)->storeShard(Path, *IF)) {
       elog("Failed to write background-index shard for file {0}: {1}", Path,
            std::move(Error));
+      // A module consumer can change meaning without changing its text.
+      // Neither the old view nor this uncommitted one is a valid answer.
+      if (Modules) {
+        std::lock_guard<std::mutex> Lock(ShardVersionsMu);
+        ShardVersions.erase(Path);
+        IndexedSymbols.update(Uri, nullptr, nullptr, nullptr, false);
+        continue;
+      }
+    }
 
     {
       std::lock_guard<std::mutex> Lock(ShardVersionsMu);
       const auto &Hash = FileIt.getValue().second;
       auto DigestIt = ShardVersions.try_emplace(Path);
       ShardVersion &SV = DigestIt.first->second;
-      // Skip if file is already up to date, unless previous index was broken
-      // and this one is not.
-      if (!DigestIt.second && SV.Digest == Hash && SV.HadErrors && !HadErrors)
-        continue;
       SV.Digest = Hash;
       SV.HadErrors = HadErrors;
 
-      // This can override a newer version that is added in another thread, if
-      // this thread sees the older version but finishes later. This should be
-      // rare in practice.
       IndexedSymbols.update(
           Uri, std::make_unique<SymbolSlab>(std::move(*IF->Symbols)),
           std::make_unique<RefSlab>(std::move(*IF->Refs)),
@@ -252,44 +295,86 @@ void BackgroundIndex::update(
   }
 }
 
-llvm::Error BackgroundIndex::index(tooling::CompileCommand Cmd) {
+llvm::Error BackgroundIndex::index(tooling::CompileCommand Cmd,
+                                   IndexRequest &Request, uint64_t Generation) {
   trace::Span Tracer("BackgroundIndex");
   SPAN_ATTACH(Tracer, "file", Cmd.Filename);
   auto AbsolutePath = getAbsolutePath(Cmd);
 
   auto FS = TFS.view(Cmd.Directory);
+  ParseInputs Inputs;
+  Inputs.TFS = &TFS;
+  Inputs.CompileCommand = std::move(Cmd);
+  llvm::StringMap<ShardVersion> ShardVersionsSnapshot;
+  auto Publish = [&](IndexFileIn Index, bool HadErrors) {
+    {
+      std::lock_guard<std::mutex> Lock(Request.Mu);
+      if (Generation != Request.Generation)
+        return;
+      Index.Cmd = std::move(Inputs.CompileCommand);
+      update(AbsolutePath, std::move(Index), ShardVersionsSnapshot, HadErrors);
+    }
+    Rebuilder.indexedTU();
+  };
+
+  // A missing generated source must retire its own symbols as well as the
+  // consumers' shards. Never publish a recovery parse with missing imports.
+  FileDigest Hash{};
+  auto Fail = [&](llvm::Error Err) {
+    IndexFileIn Failed;
+    auto It = Failed.Sources.emplace()
+                  .try_emplace(URI::create(AbsolutePath).toString())
+                  .first;
+    It->second.URI = It->getKey();
+    It->second.Digest = Hash;
+    It->second.Flags = IncludeGraphNode::SourceFlag::IsTU |
+                       IncludeGraphNode::SourceFlag::HadErrors;
+    Publish(std::move(Failed), true);
+    return Err;
+  };
+
   auto Buf = FS->getBufferForFile(AbsolutePath);
   if (!Buf)
-    return llvm::errorCodeToError(Buf.getError());
-  auto Hash = digest(Buf->get()->getBuffer());
+    return Fail(llvm::errorCodeToError(Buf.getError()));
+  Hash = digest(Buf->get()->getBuffer());
 
   // Take a snapshot of the versions to avoid locking for each file in the TU.
-  llvm::StringMap<ShardVersion> ShardVersionsSnapshot;
   {
     std::lock_guard<std::mutex> Lock(ShardVersionsMu);
     ShardVersionsSnapshot = ShardVersions;
   }
 
-  vlog("Indexing {0} (digest:={1})", Cmd.Filename, llvm::toHex(Hash));
-  ParseInputs Inputs;
-  Inputs.TFS = &TFS;
-  Inputs.CompileCommand = std::move(Cmd);
+  vlog("Indexing {0} (digest:={1})", AbsolutePath, llvm::toHex(Hash));
   IgnoreDiagnostics IgnoreDiags;
   auto CI = buildCompilerInvocation(Inputs, IgnoreDiags);
   if (!CI)
-    return error("Couldn't build compiler invocation");
+    return Fail(error("Couldn't build compiler invocation"));
+
+  // The indexer has no preamble to own the module files. Keep their owners
+  // alive through EndSourceFile and use the saved filesystem, not drafts.
+  std::unique_ptr<PrerequisiteModules> Required;
+  if (Modules && CI->getLangOpts().CPlusPlusModules) {
+    Required = Modules->buildPrerequisiteModulesFor(AbsolutePath, TFS,
+                                                     (*Buf)->getBuffer());
+    if (Required->failed())
+      return Fail(error("Failed to build module prerequisites"));
+    Required->adjustHeaderSearchOptions(CI->getHeaderSearchOpts());
+  }
 
   auto Clang =
       prepareCompilerInstance(std::move(CI), /*Preamble=*/nullptr,
                               std::move(*Buf), std::move(FS), IgnoreDiags);
   if (!Clang)
-    return error("Couldn't build compiler instance");
+    return Fail(error("Couldn't build compiler instance"));
 
   SymbolCollector::Options IndexOpts;
   // Creates a filter to not collect index results from files with unchanged
   // digests.
   IndexOpts.FileFilter = [&ShardVersionsSnapshot](const SourceManager &SM,
                                                   FileID FID) {
+    // A different command or module can change a TU without changing its text.
+    if (FID == SM.getMainFileID())
+      return true;
     const auto F = SM.getFileEntryRefForID(FID);
     if (!F)
       return false; // Skip invalid files.
@@ -321,13 +406,12 @@ llvm::Error BackgroundIndex::index(tooling::CompileCommand Cmd) {
 
   const FrontendInputFile &Input = Clang->getFrontendOpts().Inputs.front();
   if (!Action->BeginSourceFile(*Clang, Input))
-    return error("BeginSourceFile() failed");
+    return Fail(error("BeginSourceFile() failed"));
   if (llvm::Error Err = Action->Execute())
-    return Err;
+    return Fail(std::move(Err));
 
   Action->EndSourceFile();
 
-  Index.Cmd = Inputs.CompileCommand;
   assert(Index.Symbols && Index.Refs && Index.Sources &&
          "Symbols, Refs and Sources must be set.");
 
@@ -345,9 +429,7 @@ llvm::Error BackgroundIndex::index(tooling::CompileCommand Cmd) {
     for (auto &It : *Index.Sources)
       It.second.Flags |= IncludeGraphNode::SourceFlag::HadErrors;
   }
-  update(AbsolutePath, std::move(Index), ShardVersionsSnapshot, HadErrors);
-
-  Rebuilder.indexedTU();
+  Publish(std::move(Index), HadErrors);
   return llvm::Error::success();
 }
 
@@ -356,6 +438,15 @@ llvm::Error BackgroundIndex::index(tooling::CompileCommand Cmd) {
 // staleness.
 std::vector<std::string>
 BackgroundIndex::loadProject(std::vector<std::string> MainFiles) {
+  // A provider's command can change the meaning of an unchanged importer.
+  // Expand before applying the per-TU policy, even if the provider is skipped.
+  if (Modules) {
+    auto Importers = Modules->getImporters(MainFiles);
+    for (const auto &File : MainFiles)
+      Importers.erase(File);
+    for (const auto &File : Importers)
+      MainFiles.push_back(File.getKey().str());
+  }
   // Drop files where background indexing is disabled in config.
   if (ContextProvider)
     llvm::erase_if(MainFiles, [&](const std::string &TU) {
@@ -364,16 +455,27 @@ BackgroundIndex::loadProject(std::vector<std::string> MainFiles) {
       return Config::current().Index.Background ==
              Config::BackgroundPolicy::Skip;
     });
+  // The serialized include graph does not describe named imports. Until we
+  // have validated these edges we cannot install a previous session's shards
+  // or recover the watches needed for otherwise unchanged module consumers.
+  if (Modules)
+    return MainFiles;
   Rebuilder.startLoading();
   // Load shards for all of the mainfiles.
   const std::vector<LoadedShard> Result =
       loadIndexShards(MainFiles, IndexStorageFactory, CDB);
+  auto FS = TFS.view(/*CWD=*/std::nullopt);
+  llvm::DenseSet<PathRef> TUsToIndex;
+  for (const auto &LS : Result)
+    if (shardIsStale(LS, FS.get(), CDB))
+      TUsToIndex.insert(LS.DependentTU);
   size_t LoadedShards = 0;
   {
     // Update in-memory state.
     std::lock_guard<std::mutex> Lock(ShardVersionsMu);
     for (auto &LS : Result) {
-      if (!LS.Shard)
+      if (!LS.Shard || TUsToIndex.contains(LS.DependentTU) ||
+          ShardVersions.contains(LS.AbsolutePath))
         continue;
       auto SS =
           LS.Shard->Symbols
@@ -398,24 +500,6 @@ BackgroundIndex::loadProject(std::vector<std::string> MainFiles) {
   }
   Rebuilder.loadedShard(LoadedShards);
   Rebuilder.doneLoading();
-
-  auto FS = TFS.view(/*CWD=*/std::nullopt);
-  llvm::DenseSet<PathRef> TUsToIndex;
-  // We'll accept data from stale shards, but ensure the files get reindexed
-  // soon.
-  for (auto &LS : Result) {
-    if (!shardIsStale(LS, FS.get()))
-      continue;
-    PathRef TUForFile = LS.DependentTU;
-    assert(!TUForFile.empty() && "File without a TU!");
-
-    // FIXME: Currently, we simply schedule indexing on a TU whenever any of
-    // its dependencies needs re-indexing. We might do it smarter by figuring
-    // out a minimal set of TUs that will cover all the stale dependencies.
-    // FIXME: Try looking at other TUs if no compile commands are available
-    // for this TU, i.e TU was deleted after we performed indexing.
-    TUsToIndex.insert(TUForFile);
-  }
 
   return {TUsToIndex.begin(), TUsToIndex.end()};
 }

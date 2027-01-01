@@ -260,6 +260,26 @@ public:
       void VisitConceptSpecializationExpr(const ConceptSpecializationExpr *E) {
         Outer.add(E->getConceptReference(), Flags);
       }
+      void VisitCXXReflectExpr(const CXXReflectExpr *E) {
+        // Dependent names have their own expression. Resolved names instead
+        // carry the result of lookup, with no DeclRefExpr for the operand.
+        if (E->hasDependentSubExpr() ||
+            E->getOperandRange().getBegin() != E->getOperandRange().getEnd())
+          return;
+        auto R = E->getReflection();
+        if (R.isReflectedDecl())
+          Outer.add(R.getReflectedDecl(), Flags);
+        else if (R.isReflectedType())
+          Outer.add(R.getReflectedType(), Flags);
+        else if (R.isReflectedTemplate())
+          Outer.add(R.getReflectedTemplate().getAsTemplateDecl(), Flags);
+        else if (R.isReflectedNamespace())
+          Outer.add(R.getReflectedNamespace(), Flags);
+        else if (R.isReflectedEntityProxy())
+          Outer.add(R.getReflectedEntityProxy(), Flags);
+        else if (R.isReflectedParameter())
+          Outer.add(R.getReflectedParameter(), Flags);
+      }
       void VisitDeclRefExpr(const DeclRefExpr *DRE) {
         const Decl *D = DRE->getDecl();
         // UsingShadowDecl allows us to record the UsingDecl.
@@ -753,6 +773,13 @@ llvm::SmallVector<ReferenceLoc> refInStmt(const Stmt *S,
     const HeuristicResolver *Resolver;
     // FIXME: handle more complicated cases: more ObjC, designated initializers.
     llvm::SmallVector<ReferenceLoc> Refs;
+
+    void VisitCXXReflectExpr(const CXXReflectExpr *E) {
+      if (auto *D = E->getNamedOperand())
+        Refs.push_back(ReferenceLoc{E->getQualifierLoc(),
+                                    E->getOperandRange().getBegin(),
+                                    /*IsDecl=*/false, {D}});
+    }
 
     void VisitDeclRefExpr(const DeclRefExpr *E) {
       Refs.push_back(ReferenceLoc{E->getQualifierLoc(),

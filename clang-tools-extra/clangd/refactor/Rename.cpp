@@ -939,11 +939,9 @@ renameOutsideFile(const NamedDecl &RenameDecl, llvm::StringRef MainFilePath,
     llvm::StringRef FilePath = FileAndOccurrences.first();
 
     auto ExpBuffer = FS.getBufferForFile(FilePath);
-    if (!ExpBuffer) {
-      elog("Fail to read file content: Fail to open file {0}: {1}", FilePath,
-           ExpBuffer.getError().message());
-      continue;
-    }
+    if (!ExpBuffer)
+      return error("Cannot rename: failed to read {0}: {1}", FilePath,
+                   ExpBuffer.getError().message());
     RenameSymbolName RenameName(RenameDecl.getDeclName());
     llvm::SmallVector<llvm::StringRef, 8> NewNames;
     NewName.split(NewNames, ":");

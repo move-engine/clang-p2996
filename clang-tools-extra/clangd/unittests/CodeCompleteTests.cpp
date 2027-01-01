@@ -3751,6 +3751,24 @@ TEST(CompletionTest, WorksWithNullType) {
   EXPECT_THAT(R.Completions, ElementsAre(named("loopVar")));
 }
 
+TEST(CompletionTest, ReflectionOperand) {
+  for (StringRef Prefix : {"^^", "^^yard::"}) {
+    auto TU = TestTU::withCode(
+        ("namespace yard { void Setup(int); }\n"
+         "using yard::Setup;\n"
+         "template <auto> struct RunAfter {};\n"
+         "RunAfter<" + Prefix + "Set").str());
+    TU.ExtraArgs = {"-std=c++26", "-freflection"};
+    auto Point = offsetToPosition(TU.Code, TU.Code.size());
+    TU.Code += "ux> dependency;";
+    Range Identifier{Position{Point.line, Point.character - 3},
+                     Position{Point.line, Point.character + 2}};
+    EXPECT_THAT(completions(TU, Point).Completions,
+                Contains(AllOf(named("Setup"), snippetSuffix(""),
+                               replacesRange(Identifier))));
+  }
+}
+
 TEST(CompletionTest, UsingDecl) {
   const char *Header(R"cpp(
     void foo(int);

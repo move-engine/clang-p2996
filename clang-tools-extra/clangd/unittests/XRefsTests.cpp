@@ -374,6 +374,27 @@ TEST(LocateSymbol, WithIndex) {
       ElementsAre(sym("Forward", SymbolHeader.range("forward"), Test.range())));
 }
 
+TEST(LocateSymbol, ReflectedAnnotationArgument) {
+  auto TU = TestTU::withCode(R"cpp(void Setup(int);
+void Reset();
+template <auto> struct Tag {};
+template <auto F> constexpr Tag<F> RunAfter{};
+[[= Tag<^^Reset>{}, = RunAfter<^^Setup>]] void OpenScene();
+)cpp");
+  TU.ExtraArgs = {"-std=c++26", "-freflection-latest"};
+  auto AST = TU.build();
+  auto At = [&](StringRef Name) {
+    return locateSymbolAt(AST, offsetToPosition(TU.Code, TU.Code.rfind(Name)),
+                          nullptr);
+  };
+  EXPECT_THAT(At("Reset"),
+              ElementsAre(sym("Reset", Range{{1, 5}, {1, 10}}, std::nullopt)));
+  EXPECT_THAT(At("Setup"),
+              ElementsAre(sym("Setup", Range{{0, 5}, {0, 10}}, std::nullopt)));
+  EXPECT_THAT(At("OpenScene"),
+              ElementsAre(sym("OpenScene", Range{{4, 47}, {4, 56}}, std::nullopt)));
+}
+
 TEST(LocateSymbol, AnonymousStructFields) {
   auto Code = Annotations(R"cpp(
     struct $2[[Foo]] {

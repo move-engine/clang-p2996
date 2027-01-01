@@ -900,6 +900,12 @@ private:
   // By default this claims all unclaimed tokens in getSourceRange().
   // We override this if we want to claim fewer tokens (e.g. there are gaps).
   void claimTokensFor(const DynTypedNode &N, SelectionTree::Selection &Result) {
+    // A resolved reflection stores the location of the name, not a
+    // DeclRefExpr. Don't make the operator or qualifier target that name.
+    if (const auto *R = N.get<CXXReflectExpr>()) {
+      claimRange(R->getOperandRange(), Result);
+      return;
+    }
     // CXXConstructExpr often shows implicit construction, like `string s;`.
     // Don't associate any tokens with it unless there's some syntax like {}.
     // This prevents it from claiming 's', its primary location.

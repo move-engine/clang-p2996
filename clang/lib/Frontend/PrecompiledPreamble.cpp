@@ -32,6 +32,7 @@
 #include "llvm/Support/Path.h"
 #include "llvm/Support/Process.h"
 #include "llvm/Support/VirtualFileSystem.h"
+#include "llvm/Support/raw_ostream.h"
 #include <limits>
 #include <mutex>
 #include <utility>
@@ -258,11 +259,22 @@ public:
 
   bool hasEmittedPreamblePCH() const { return HasEmittedPreamblePCH; }
 
+  std::error_code getOutputError() const { return OutputError; }
+
   void setEmittedPreamblePCH(ASTWriter &Writer) {
-    if (FileOS) {
-      *FileOS << Buffer->Data;
-      // Make sure it hits disk now.
-      FileOS.reset();
+    if (WritePCHFile) {
+      // TempPCHFile already owns a unique, unpublished path. Do not hand
+      // it to readers until both the write and close have succeeded.
+      llvm::raw_fd_ostream OS(getCompilerInstance().getFrontendOpts().OutputFile,
+                              OutputError);
+      if (OutputError)
+        return;
+      OS << Buffer->Data;
+      OS.close();
+      if ((OutputError = OS.error())) {
+        OS.clear_error();
+        return;
+      }
     }
 
     this->HasEmittedPreamblePCH = true;
@@ -285,7 +297,7 @@ private:
   bool HasEmittedPreamblePCH = false;
   std::shared_ptr<PCHBuffer> Buffer;
   bool WritePCHFile; // otherwise the PCH is written into the PCHBuffer only.
-  std::unique_ptr<llvm::raw_pwrite_stream> FileOS; // null if in-memory
+  std::error_code OutputError;
   PreambleCallbacks &Callbacks;
 };
 
@@ -325,13 +337,6 @@ PrecompilePreambleAction::CreateASTConsumer(CompilerInstance &CI,
   std::string Sysroot;
   if (!GeneratePCHAction::ComputeASTConsumerArguments(CI, Sysroot))
     return nullptr;
-
-  if (WritePCHFile) {
-    std::string OutputFile; // unused
-    FileOS = GeneratePCHAction::CreateOutputFile(CI, InFile, OutputFile);
-    if (!FileOS)
-      return nullptr;
-  }
 
   if (!CI.getFrontendOpts().RelocatablePCH)
     Sysroot.clear();
@@ -539,6 +544,8 @@ llvm::ErrorOr<PrecompiledPreamble> PrecompiledPreamble::Build(
 
   Act->EndSourceFile();
 
+  if (auto EC = Act->getOutputError())
+    return EC;
   if (!Act->hasEmittedPreamblePCH())
     return BuildPreambleError::CouldntEmitPCH;
   Act.reset(); // Frees the PCH buffer, unless Storage keeps it in memory.

@@ -141,6 +141,13 @@ public:
       Relations.emplace_back((unsigned)SymbolRole::RelationCalledBy, MD);
   }
 
+  bool VisitCXXReflectExpr(CXXReflectExpr *E) {
+    if (auto *D = E->getNamedOperand())
+      return IndexCtx.handleReference(D, E->getOperandRange().getBegin(),
+                                      Parent, ParentDC, {}, {}, E);
+    return true;
+  }
+
   bool VisitDeclRefExpr(DeclRefExpr *E) {
     SmallVector<SymbolRelation, 4> Relations;
     SymbolRoleSet Roles = getRolesForRef(E, Relations);

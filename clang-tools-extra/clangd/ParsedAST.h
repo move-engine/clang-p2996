@@ -92,6 +92,7 @@ public:
   ArrayRef<const Decl *> getLocalTopLevelDecls() const;
 
   llvm::ArrayRef<Diag> getDiagnostics() const;
+  std::vector<Diag> takeDiagnostics() && { return std::move(Diags); }
 
   /// Returns the estimated size of the AST and the accessory structures, in
   /// bytes. Does not include the size of the preamble.

@@ -43,6 +43,7 @@
 #include "clang/AST/Type.h"
 #include "clang/Basic/LLVM.h"
 #include "clang/Basic/LangOptions.h"
+#include "clang/Basic/Module.h"
 #include "clang/Basic/SourceLocation.h"
 #include "clang/Basic/SourceManager.h"
 #include "clang/Basic/TokenKinds.h"
@@ -233,6 +234,55 @@ std::optional<LocatedSymbol> locateFileReferent(const Position &Pos,
       // We're not going to find any further symbols on #include lines.
       return File;
     }
+  }
+  return std::nullopt;
+}
+
+// Sema stores a dotted module name as one identifier at its first token.
+// Match that location, not the spelling: a nearby declaration or a different
+// module with the same last component is not a navigation target.
+std::optional<LocatedSymbol>
+locateModuleReferent(const syntax::Token &Tok, ParsedAST &AST) {
+  const auto &SM = AST.getSourceManager();
+  auto Tokens = AST.getTokens().spelledTokens(SM.getMainFileID());
+  const auto *First = &Tok;
+  while (First - Tokens.begin() >= 2 && First[-1].kind() == tok::period &&
+         First[-2].kind() == tok::identifier)
+    First -= 2;
+  if (First == Tokens.begin() ||
+      (First[-1].kind() != tok::colon && First[-1].text(SM) != "import"))
+    return std::nullopt;
+  for (const auto *Import : AST.getASTContext().local_imports()) {
+    auto Locs = Import->getIdentifierLocs();
+    if (Import->isImplicit() || Locs.empty() || Locs.front() != First->location())
+      continue;
+    const Module *M = Import->getImportedModule();
+    if (!M->isInterfaceOrPartition() || M->DefinitionLoc.isInvalid())
+      continue;
+
+    // DefinitionLoc points at 'module' in the loaded interface. Provider
+    // tokens aren't in the main file's TokenBuffer.
+    auto Name = Lexer::findNextToken(M->DefinitionLoc, SM, AST.getLangOpts());
+    if (!Name || !Name->is(tok::raw_identifier))
+      return std::nullopt;
+    auto Loc =
+        makeLocation(AST.getASTContext(), Name->getLocation(), AST.tuPath());
+    if (!Loc)
+      return std::nullopt;
+    auto Last = *Name;
+    while (auto Sep =
+               Lexer::findNextToken(Last.getLocation(), SM, AST.getLangOpts())) {
+      if (!Sep->isOneOf(tok::period, tok::colon))
+        break;
+      auto Next =
+          Lexer::findNextToken(Sep->getLocation(), SM, AST.getLangOpts());
+      if (!Next || !Next->is(tok::raw_identifier))
+        return std::nullopt;
+      Last = *Next;
+    }
+    Loc->range = halfOpenToRange(
+        SM, CharSourceRange::getCharRange(Name->getLocation(), Last.getEndLoc()));
+    return LocatedSymbol{M->Name, *Loc, *Loc, {}};
   }
   return std::nullopt;
 }
@@ -799,6 +849,9 @@ std::vector<LocatedSymbol> locateSymbolAt(ParsedAST &AST, Position Pos,
         // expansion.)
         return {*std::move(Macro)};
 
+      if (AST.getLangOpts().CPlusPlusModules)
+        if (auto Module = locateModuleReferent(Tok, AST))
+          return {std::move(*Module)};
       TouchedIdentifier = &Tok;
       break;
     }

@@ -34,6 +34,8 @@ void BackgroundQueue::work(std::function<void()> OnIdle) {
       std::pop_heap(Queue.begin(), Queue.end());
       Task = std::move(Queue.back());
       Queue.pop_back();
+      if (Task->Key)
+        PendingKeys.erase(Task->Key);
       notifyProgress();
     }
 
@@ -75,12 +77,9 @@ void BackgroundQueue::stop() {
 
 // Tweaks the priority of a newly-enqueued task, or returns false to cancel it.
 bool BackgroundQueue::adjust(Task &T) {
-  // It is tempting to drop duplicates of queued tasks, and merely deprioritize
-  // duplicates of completed tasks (i.e. reindexing on CDB changes). But:
-  //  - the background indexer doesn't support reindexing well, e.g. staleness
-  //    is checked at *enqueue* time only, and doesn't account for compile flags
-  //  - reindexing on compile flags is often a poor use of CPU in practice
-  if (T.Key && !SeenKeys.insert(T.Key).second)
+  // Tasks fetch their inputs when they start. Changes after that point need
+  // another task, even if the first one is still running.
+  if (T.Key && !PendingKeys.insert(T.Key).second)
     return false;
   T.QueuePri = std::max(T.QueuePri, Boosts.lookup(T.Tag));
   return true;

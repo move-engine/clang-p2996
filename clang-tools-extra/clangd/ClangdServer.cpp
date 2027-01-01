@@ -149,9 +149,12 @@ struct UpdateIndexCallbacks : public ParsingCallbacks {
 
   void onFailedAST(PathRef Path, llvm::StringRef Version,
                    std::vector<Diag> Diags, PublishFn Publish) override {
-    if (ServerCallbacks)
-      Publish(
-          [&]() { ServerCallbacks->onDiagnosticsReady(Path, Version, Diags); });
+    Publish([&] {
+      if (FIndex)
+        FIndex->removeMain(Path);
+      if (ServerCallbacks)
+        ServerCallbacks->onDiagnosticsReady(Path, Version, Diags);
+    });
   }
 
   void onFileUpdated(PathRef File, const TUStatus &Status) override {
@@ -259,6 +262,7 @@ ClangdServer::ClangdServer(const GlobalCompilationDatabase &CDB,
     };
     BGOpts.ContextProvider = Opts.ContextProvider;
     BGOpts.SupportContainedRefs = Opts.EnableOutgoingCalls;
+    BGOpts.EnableModules = ModulesManager != nullptr;
     BackgroundIdx = std::make_unique<BackgroundIndex>(
         TFS, CDB,
         BackgroundIndexStorage::createDiskBackedStorageFactory(
@@ -937,8 +941,23 @@ void ClangdServer::outgoingCalls(
 }
 
 void ClangdServer::onFileEvent(const DidChangeWatchedFilesParams &Params) {
-  // FIXME: Do nothing for now. This will be used for indexing and potentially
-  // invalidating other caches.
+  if (!ModulesManager || Params.changes.empty())
+    return;
+  std::vector<Path> Changed;
+  for (const auto &Event : Params.changes)
+    Changed.push_back(Event.uri.file().str());
+  auto Affected = ModulesManager->filesChanged(Changed);
+  reparseOpenFilesIfNeeded([&](PathRef File) { return Affected.contains(File); });
+  if (BackgroundIdx)
+    BackgroundIdx->filesChanged(Changed);
+}
+
+void ClangdServer::onFileSaved(PathRef File) {
+  if (ModulesManager)
+    ModulesManager->filesChanged({File.str()});
+  reparseOpenFilesIfNeeded([](PathRef) { return true; });
+  if (ModulesManager && BackgroundIdx)
+    BackgroundIdx->filesChanged({File.str()});
 }
 
 void ClangdServer::workspaceSymbols(

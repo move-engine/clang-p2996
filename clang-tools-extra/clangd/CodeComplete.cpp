@@ -350,9 +350,9 @@ struct CodeCompletionBuilder {
                         llvm::StringRef FileName,
                         CodeCompletionContext::Kind ContextKind,
                         const CodeCompleteOptions &Opts,
-                        bool IsUsingDeclaration, tok::TokenKind NextTokenKind)
-      : ASTCtx(ASTCtx), ArgumentLists(Opts.ArgumentLists),
-        IsUsingDeclaration(IsUsingDeclaration), NextTokenKind(NextTokenKind) {
+                        bool NameOnly, tok::TokenKind NextTokenKind)
+      : ASTCtx(ASTCtx), ArgumentLists(Opts.ArgumentLists), NameOnly(NameOnly),
+        NextTokenKind(NextTokenKind) {
     Completion.Deprecated = true; // cleared by any non-deprecated overload.
     add(C, SemaCCS, ContextKind);
     if (C.SemaResult) {
@@ -570,7 +570,7 @@ private:
         ArgumentLists == Config::ArgumentListsPolicy::FullPlaceholders ||
         (!None && !Open && !Delim); // <-- failsafe: Full is default
 
-    if (IsUsingDeclaration)
+    if (NameOnly)
       return "";
     auto *Snippet = onlyValue<&BundledEntry::SnippetSuffix>();
     if (!Snippet)
@@ -665,9 +665,8 @@ private:
   llvm::SmallVector<BundledEntry, 1> Bundled;
   /// the way argument lists are handled.
   Config::ArgumentListsPolicy ArgumentLists;
-  // No snippets will be generated for using declarations and when the function
-  // arguments are already present.
-  bool IsUsingDeclaration;
+  // A using declaration or reflection operand names the entity, not a call.
+  bool NameOnly;
   tok::TokenKind NextTokenKind;
 };
 
@@ -1599,7 +1598,7 @@ class CodeCompleteFlow {
   // Sema takes ownership of Recorder. Recorder is valid until Sema cleanup.
   CompletionRecorder *Recorder = nullptr;
   CodeCompletionContext::Kind CCContextKind = CodeCompletionContext::CCC_Other;
-  bool IsUsingDeclaration = false;
+  bool NameOnly = false;
   // The snippets will not be generated if the token following completion
   // location is an opening parenthesis (tok::l_paren) because this would add
   // extra parenthesis.
@@ -1655,7 +1654,8 @@ public:
     auto RecorderOwner = std::make_unique<CompletionRecorder>(Opts, [&]() {
       assert(Recorder && "Recorder is not set");
       CCContextKind = Recorder->CCContext.getKind();
-      IsUsingDeclaration = Recorder->CCContext.isUsingDeclaration();
+      NameOnly = Recorder->CCContext.isUsingDeclaration() ||
+                 Recorder->CCSema->isReflectionContext();
       auto Style = getFormatStyleForFile(SemaCCInput.FileName,
                                          SemaCCInput.ParseInput.Contents,
                                          *SemaCCInput.ParseInput.TFS, false);
@@ -1697,7 +1697,7 @@ public:
       }
       FileProximity.emplace(ProxSources, ProxOpts);
 
-      Output = runWithSema();
+      Output = runWithSema(SemaCCInput);
       Inserter.reset(); // Make sure this doesn't out-live Clang.
       SPAN_ATTACH(Tracer, "sema_completion_kind",
                   getCompletionKindString(CCContextKind));
@@ -1707,7 +1707,7 @@ public:
           llvm::join(QueryScopes.begin(), QueryScopes.end(), ","), AllScopes,
           PreferredType ? Recorder->CCContext.getPreferredType().getAsString()
                         : "<none>",
-          IsUsingDeclaration ? ", inside using declaration" : "");
+          NameOnly ? ", name only" : "");
     });
 
     Recorder = RecorderOwner.get();
@@ -1741,7 +1741,7 @@ public:
     HeuristicPrefix = guessCompletionPrefix(Content, Offset);
     populateContextWords(Content);
     CCContextKind = CodeCompletionContext::CCC_Recovery;
-    IsUsingDeclaration = false;
+    NameOnly = false;
     Filter = FuzzyMatcher(HeuristicPrefix.Name);
     auto Pos = offsetToPosition(Content, Offset);
     ReplacedRange.start = ReplacedRange.end = Pos;
@@ -1823,25 +1823,39 @@ private:
 
   // This is called by run() once Sema code completion is done, but before the
   // Sema data structures are torn down. It does all the real work.
-  CodeCompleteResult runWithSema() {
-    const auto &CodeCompletionRange = CharSourceRange::getCharRange(
-        Recorder->CCSema->getPreprocessor().getCodeCompletionTokenRange());
+  CodeCompleteResult runWithSema(const SemaCompleteInput &Input) {
+    const auto &SM = Recorder->CCSema->getSourceManager();
+    auto &PP = Recorder->CCSema->getPreprocessor();
+    auto CodeCompletionRange =
+        CharSourceRange::getCharRange(PP.getCodeCompletionTokenRange());
     // When we are getting completions with an empty identifier, for example
     //    std::vector<int> asdf;
     //    asdf.^;
     // Then the range will be invalid and we will be doing insertion, use
     // current cursor position in such cases as range.
     if (CodeCompletionRange.isValid()) {
-      ReplacedRange = halfOpenToRange(Recorder->CCSema->getSourceManager(),
-                                      CodeCompletionRange);
+      ReplacedRange = halfOpenToRange(SM, CodeCompletionRange);
+      // The preprocessor inserts a NUL at the cursor, so its range covers
+      // only the prefix. A name-only edit must replace the whole identifier,
+      // not leave the suffix behind (e.g. ^^Set|up -> ^^Setupup).
+      if (NameOnly && SM.isWrittenInMainFile(CodeCompletionRange.getBegin()) &&
+          CodeCompletionRange.getEnd() == PP.getCodeCompletionLoc()) {
+        StringRef Text = Input.ParseInput.Contents;
+        size_t Begin = SM.getFileOffset(CodeCompletionRange.getBegin());
+        Lexer Lex(SM.getLocForStartOfFile(SM.getMainFileID()),
+                  Recorder->CCSema->LangOpts, Text.begin(), Text.begin() + Begin,
+                  Text.end());
+        Token Name;
+        Lex.LexFromRawLexer(Name);
+        if (Name.is(tok::raw_identifier) &&
+            Begin + Name.getLength() > Input.Offset)
+          ReplacedRange.end = offsetToPosition(Text, Begin + Name.getLength());
+      }
     } else {
-      const auto &Pos = sourceLocToPosition(
-          Recorder->CCSema->getSourceManager(),
-          Recorder->CCSema->getPreprocessor().getCodeCompletionLoc());
+      const auto &Pos = sourceLocToPosition(SM, PP.getCodeCompletionLoc());
       ReplacedRange.start = ReplacedRange.end = Pos;
     }
-    Filter = FuzzyMatcher(
-        Recorder->CCSema->getPreprocessor().getCodeCompletionFilter());
+    Filter = FuzzyMatcher(PP.getCodeCompletionFilter());
     auto SpecifiedScopes = getQueryScopes(
         Recorder->CCContext, *Recorder->CCSema, HeuristicPrefix, Opts);
 
@@ -2148,7 +2162,7 @@ private:
       if (!Builder)
         Builder.emplace(Recorder ? &Recorder->CCSema->getASTContext() : nullptr,
                         Item, SemaCCS, AccessibleScopes, *Inserter, FileName,
-                        CCContextKind, Opts, IsUsingDeclaration, NextTokenKind);
+                        CCContextKind, Opts, NameOnly, NextTokenKind);
       else
         Builder->add(Item, SemaCCS, CCContextKind);
     }
