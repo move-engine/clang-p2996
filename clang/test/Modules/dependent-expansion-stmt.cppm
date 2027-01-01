@@ -1,7 +1,7 @@
 // RUN: rm -rf %t
 // RUN: split-file %s %t
-// RUN: %clang_cc1 -std=c++26 -freflection-latest -emit-module-interface %t/Exp.cppm -o %t/Exp.pcm
-// RUN: %clang_cc1 -std=c++26 -freflection-latest -fmodule-file=Exp=%t/Exp.pcm -fsyntax-only -verify %t/use.cpp
+// RUN: %clang_cc1 -std=c++26 -freflection-latest -fexpansion-statements -emit-module-interface %t/Exp.cppm -o %t/Exp.pcm
+// RUN: %clang_cc1 -std=c++26 -freflection-latest -fexpansion-statements -fmodule-file=Exp=%t/Exp.pcm -fsyntax-only -verify %t/use.cpp
 
 //--- Exp.cppm
 export module Exp;
