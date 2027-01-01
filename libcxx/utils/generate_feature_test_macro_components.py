@@ -201,8 +201,9 @@ feature_test_macros = [
         {
             "name": "__cpp_lib_atomic_shared_ptr",
             "values": {"c++20": 201711},
-            "headers": ["atomic"],
-            "unimplemented": True,
+            "headers": ["atomic", "memory"],
+            "test_suite_guard": "!defined(_LIBCPP_VERSION) || _LIBCPP_HAS_THREADS",
+            "libcxx_guard": "_LIBCPP_HAS_THREADS",
         },
         {
             "name": "__cpp_lib_atomic_value_initialization",
@@ -1108,6 +1109,11 @@ feature_test_macros = [
             "name": "__cpp_lib_ranges_contains",
             "values": {"c++23": 202207},
             "headers": ["algorithm"],
+        },
+        {
+            "name": "__cpp_lib_ranges_enumerate",
+            "values": {"c++23": 202302},
+            "headers": ["ranges"],
         },
         {
             "name": "__cpp_lib_ranges_find_last",

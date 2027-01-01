@@ -61,6 +61,9 @@
 #include <typeinfo>
 #if _LIBCPP_HAS_ATOMIC_HEADER
 #  include <__atomic/memory_order.h>
+#  if _LIBCPP_STD_VER >= 20 && _LIBCPP_HAS_THREADS
+#    include <__atomic/atomic_sync.h>
+#  endif
 #endif
 
 #if !defined(_LIBCPP_HAS_NO_PRAGMA_SYSTEM_HEADER)
@@ -656,6 +659,9 @@ public:
   }
 
   _LIBCPP_HIDE_FROM_ABI bool __owner_equivalent(const shared_ptr& __p) const { return __cntrl_ == __p.__cntrl_; }
+  _LIBCPP_HIDE_FROM_ABI bool __atomic_equivalent(const shared_ptr& __p) const _NOEXCEPT {
+    return __ptr_ == __p.__ptr_ && __cntrl_ == __p.__cntrl_;
+  }
 
 #if _LIBCPP_STD_VER >= 17
   _LIBCPP_HIDE_FROM_ABI __add_lvalue_reference_t<element_type> operator[](ptrdiff_t __i) const {
@@ -1265,6 +1271,10 @@ public:
     return __cntrl_ < __r.__cntrl_;
   }
 
+  _LIBCPP_HIDE_FROM_ABI bool __atomic_equivalent(const weak_ptr& __r) const _NOEXCEPT {
+    return __ptr_ == __r.__ptr_ && __cntrl_ == __r.__cntrl_;
+  }
+
   template <class _Up>
   friend class weak_ptr;
   template <class _Up>
@@ -1578,6 +1588,231 @@ inline _LIBCPP_HIDE_FROM_ABI bool atomic_compare_exchange_weak_explicit(
     shared_ptr<_Tp>* __p, shared_ptr<_Tp>* __v, shared_ptr<_Tp> __w, memory_order, memory_order) {
   return std::atomic_compare_exchange_weak(__p, __v, __w);
 }
+
+#  if _LIBCPP_STD_VER >= 20 && _LIBCPP_HAS_ATOMIC_HEADER
+
+template <class _Tp>
+struct atomic;
+
+template <class _Tp>
+struct atomic<shared_ptr<_Tp>> {
+  using value_type = shared_ptr<_Tp>;
+
+  static constexpr bool is_always_lock_free = false;
+
+  _LIBCPP_HIDE_FROM_ABI bool is_lock_free() const _NOEXCEPT { return false; }
+
+  _LIBCPP_HIDE_FROM_ABI constexpr atomic() _NOEXCEPT = default;
+  _LIBCPP_HIDE_FROM_ABI constexpr atomic(nullptr_t) _NOEXCEPT : __p_() {}
+  _LIBCPP_HIDE_FROM_ABI atomic(shared_ptr<_Tp> __desired) _NOEXCEPT : __p_(std::move(__desired)) {}
+
+  atomic(const atomic&)           = delete;
+  void operator=(const atomic&)   = delete;
+
+  _LIBCPP_HIDE_FROM_ABI void operator=(shared_ptr<_Tp> __desired) _NOEXCEPT { store(std::move(__desired)); }
+  _LIBCPP_HIDE_FROM_ABI void operator=(nullptr_t) _NOEXCEPT { store(nullptr); }
+
+  _LIBCPP_HIDE_FROM_ABI shared_ptr<_Tp> load(memory_order = memory_order::seq_cst) const _NOEXCEPT {
+    __sp_mut& __m = std::__get_sp_mut(std::addressof(__p_));
+    __m.lock();
+    shared_ptr<_Tp> __r = __p_;
+    __m.unlock();
+    return __r;
+  }
+
+  _LIBCPP_HIDE_FROM_ABI operator shared_ptr<_Tp>() const _NOEXCEPT { return load(); }
+
+  _LIBCPP_HIDE_FROM_ABI void store(shared_ptr<_Tp> __desired, memory_order = memory_order::seq_cst) _NOEXCEPT {
+    __sp_mut& __m = std::__get_sp_mut(std::addressof(__p_));
+    __m.lock();
+    __p_.swap(__desired);
+    __m.unlock();
+  }
+
+  _LIBCPP_HIDE_FROM_ABI void store(nullptr_t, memory_order __order = memory_order::seq_cst) _NOEXCEPT {
+    store(shared_ptr<_Tp>(), __order);
+  }
+
+  _LIBCPP_HIDE_FROM_ABI shared_ptr<_Tp>
+  exchange(shared_ptr<_Tp> __desired, memory_order = memory_order::seq_cst) _NOEXCEPT {
+    __sp_mut& __m = std::__get_sp_mut(std::addressof(__p_));
+    __m.lock();
+    __p_.swap(__desired);
+    __m.unlock();
+    return __desired;
+  }
+
+  _LIBCPP_HIDE_FROM_ABI bool compare_exchange_strong(
+      shared_ptr<_Tp>& __expected,
+      shared_ptr<_Tp> __desired,
+      memory_order,
+      memory_order) _NOEXCEPT {
+    shared_ptr<_Tp> __old;
+    __sp_mut& __m = std::__get_sp_mut(std::addressof(__p_));
+    __m.lock();
+    if (__p_.__atomic_equivalent(__expected)) {
+      __old.swap(__p_);
+      __p_.swap(__desired);
+      __m.unlock();
+      return true;
+    }
+    __old.swap(__expected);
+    __expected = __p_;
+    __m.unlock();
+    return false;
+  }
+
+  _LIBCPP_HIDE_FROM_ABI bool compare_exchange_weak(
+      shared_ptr<_Tp>& __expected,
+      shared_ptr<_Tp> __desired,
+      memory_order __success,
+      memory_order __failure) _NOEXCEPT {
+    return compare_exchange_strong(__expected, std::move(__desired), __success, __failure);
+  }
+
+  _LIBCPP_HIDE_FROM_ABI bool compare_exchange_strong(
+      shared_ptr<_Tp>& __expected,
+      shared_ptr<_Tp> __desired,
+      memory_order __order = memory_order::seq_cst) _NOEXCEPT {
+    return compare_exchange_strong(__expected, std::move(__desired), __order, __order);
+  }
+
+  _LIBCPP_HIDE_FROM_ABI bool compare_exchange_weak(
+      shared_ptr<_Tp>& __expected,
+      shared_ptr<_Tp> __desired,
+      memory_order __order = memory_order::seq_cst) _NOEXCEPT {
+    return compare_exchange_weak(__expected, std::move(__desired), __order, __order);
+  }
+
+  _LIBCPP_AVAILABILITY_SYNC _LIBCPP_HIDE_FROM_ABI void
+  wait(shared_ptr<_Tp> __old, memory_order __order = memory_order::seq_cst) const _NOEXCEPT {
+    for (;;) {
+      __cxx_contention_t __monitor = std::__libcpp_atomic_monitor(std::addressof(__p_));
+      if (!load(__order).__atomic_equivalent(__old))
+        return;
+      std::__libcpp_atomic_wait(std::addressof(__p_), __monitor);
+    }
+  }
+
+  _LIBCPP_AVAILABILITY_SYNC _LIBCPP_HIDE_FROM_ABI void notify_one() _NOEXCEPT {
+    std::__cxx_atomic_notify_one(std::addressof(__p_));
+  }
+
+  _LIBCPP_AVAILABILITY_SYNC _LIBCPP_HIDE_FROM_ABI void notify_all() _NOEXCEPT {
+    std::__cxx_atomic_notify_all(std::addressof(__p_));
+  }
+
+private:
+  shared_ptr<_Tp> __p_;
+};
+
+template <class _Tp>
+struct atomic<weak_ptr<_Tp>> {
+  using value_type = weak_ptr<_Tp>;
+
+  static constexpr bool is_always_lock_free = false;
+
+  _LIBCPP_HIDE_FROM_ABI bool is_lock_free() const _NOEXCEPT { return false; }
+
+  _LIBCPP_HIDE_FROM_ABI constexpr atomic() _NOEXCEPT = default;
+  _LIBCPP_HIDE_FROM_ABI atomic(weak_ptr<_Tp> __desired) _NOEXCEPT : __p_(std::move(__desired)) {}
+
+  atomic(const atomic&)         = delete;
+  void operator=(const atomic&) = delete;
+
+  _LIBCPP_HIDE_FROM_ABI void operator=(weak_ptr<_Tp> __desired) _NOEXCEPT { store(std::move(__desired)); }
+
+  _LIBCPP_HIDE_FROM_ABI weak_ptr<_Tp> load(memory_order = memory_order::seq_cst) const _NOEXCEPT {
+    __sp_mut& __m = std::__get_sp_mut(std::addressof(__p_));
+    __m.lock();
+    weak_ptr<_Tp> __r = __p_;
+    __m.unlock();
+    return __r;
+  }
+
+  _LIBCPP_HIDE_FROM_ABI operator weak_ptr<_Tp>() const _NOEXCEPT { return load(); }
+
+  _LIBCPP_HIDE_FROM_ABI void store(weak_ptr<_Tp> __desired, memory_order = memory_order::seq_cst) _NOEXCEPT {
+    __sp_mut& __m = std::__get_sp_mut(std::addressof(__p_));
+    __m.lock();
+    __p_.swap(__desired);
+    __m.unlock();
+  }
+
+  _LIBCPP_HIDE_FROM_ABI weak_ptr<_Tp>
+  exchange(weak_ptr<_Tp> __desired, memory_order = memory_order::seq_cst) _NOEXCEPT {
+    __sp_mut& __m = std::__get_sp_mut(std::addressof(__p_));
+    __m.lock();
+    __p_.swap(__desired);
+    __m.unlock();
+    return __desired;
+  }
+
+  _LIBCPP_HIDE_FROM_ABI bool compare_exchange_strong(
+      weak_ptr<_Tp>& __expected,
+      weak_ptr<_Tp> __desired,
+      memory_order,
+      memory_order) _NOEXCEPT {
+    weak_ptr<_Tp> __old;
+    __sp_mut& __m = std::__get_sp_mut(std::addressof(__p_));
+    __m.lock();
+    if (__p_.__atomic_equivalent(__expected)) {
+      __old.swap(__p_);
+      __p_.swap(__desired);
+      __m.unlock();
+      return true;
+    }
+    __old.swap(__expected);
+    __expected = __p_;
+    __m.unlock();
+    return false;
+  }
+
+  _LIBCPP_HIDE_FROM_ABI bool compare_exchange_weak(
+      weak_ptr<_Tp>& __expected,
+      weak_ptr<_Tp> __desired,
+      memory_order __success,
+      memory_order __failure) _NOEXCEPT {
+    return compare_exchange_strong(__expected, std::move(__desired), __success, __failure);
+  }
+
+  _LIBCPP_HIDE_FROM_ABI bool compare_exchange_strong(
+      weak_ptr<_Tp>& __expected,
+      weak_ptr<_Tp> __desired,
+      memory_order __order = memory_order::seq_cst) _NOEXCEPT {
+    return compare_exchange_strong(__expected, std::move(__desired), __order, __order);
+  }
+
+  _LIBCPP_HIDE_FROM_ABI bool compare_exchange_weak(
+      weak_ptr<_Tp>& __expected,
+      weak_ptr<_Tp> __desired,
+      memory_order __order = memory_order::seq_cst) _NOEXCEPT {
+    return compare_exchange_weak(__expected, std::move(__desired), __order, __order);
+  }
+
+  _LIBCPP_AVAILABILITY_SYNC _LIBCPP_HIDE_FROM_ABI void
+  wait(weak_ptr<_Tp> __old, memory_order __order = memory_order::seq_cst) const _NOEXCEPT {
+    for (;;) {
+      __cxx_contention_t __monitor = std::__libcpp_atomic_monitor(std::addressof(__p_));
+      if (!load(__order).__atomic_equivalent(__old))
+        return;
+      std::__libcpp_atomic_wait(std::addressof(__p_), __monitor);
+    }
+  }
+
+  _LIBCPP_AVAILABILITY_SYNC _LIBCPP_HIDE_FROM_ABI void notify_one() _NOEXCEPT {
+    std::__cxx_atomic_notify_one(std::addressof(__p_));
+  }
+
+  _LIBCPP_AVAILABILITY_SYNC _LIBCPP_HIDE_FROM_ABI void notify_all() _NOEXCEPT {
+    std::__cxx_atomic_notify_all(std::addressof(__p_));
+  }
+
+private:
+  weak_ptr<_Tp> __p_;
+};
+
+#  endif // _LIBCPP_STD_VER >= 20 && _LIBCPP_HAS_ATOMIC_HEADER
 
 #endif // _LIBCPP_HAS_THREADS
 
