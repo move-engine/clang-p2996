@@ -8886,7 +8886,14 @@ bool ExprEvaluatorBase<Derived>::VisitCXXMetafunctionExpr(
     Args[I - 1] = E->getArg(I);
   }
 
-  if (Info.checkingPotentialConstantExpression())
+  // Metafunctions can perform Sema actions (template substitution,
+  // instantiation, diagnostics) and are only meaningful during actual constant
+  // expression evaluation, never during speculative constant folding (such as
+  // CFG construction for -Wreturn-type, SemaChecking, EvaluateForOverflow, or
+  // ASTWriter side-effect checks).
+  if (Info.checkingPotentialConstantExpression() ||
+      Info.EvalMode == EvalInfo::EM_ConstantFold ||
+      Info.EvalMode == EvalInfo::EM_IgnoreSideEffects)
     return false;
 
   // Decide if injection is allowed.
