@@ -2408,7 +2408,7 @@ void ASTStmtReader::VisitSubstNonTypeTemplateParmPackExpr(
 
   E->Arguments = ArgPack.pack_begin();
   E->NumArguments = ArgPack.pack_size();
-  E->NameLoc = readSourceLocation();
+  E->SubstNonTypeTemplateParmExprBits.NameLoc = readSourceLocation();
 }
 
 void ASTStmtReader::VisitFunctionParmPackExpr(FunctionParmPackExpr *E) {
