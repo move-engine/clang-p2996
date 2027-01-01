@@ -210,7 +210,13 @@ bool IsModuleFileUpToDate(PathRef ModuleFilePath,
   IntrusiveRefCntPtr<ModuleCache> ModCache = createCrossProcessModuleCache();
   PCHContainerOperations PCHOperations;
   ASTReader Reader(PP, *ModCache, /*ASTContext=*/nullptr,
-                   PCHOperations.getRawReader(), {});
+                   PCHOperations.getRawReader(), {}, /*isysroot=*/"",
+                   DisableValidationForModuleKind::None,
+                   /*AllowASTWithCompilerErrors=*/false,
+                   /*AllowConfigurationMismatch=*/false,
+                   /*ValidateSystemInputs=*/false,
+                   /*ForceValidateUserInputs=*/true,
+                   /*ValidateASTInputFilesContent=*/true);
 
   // We don't need any listener here. By default it will use a validator
   // listener.
@@ -293,7 +299,7 @@ buildModuleFile(llvm::StringRef ModuleName, PathRef ModuleUnitFileName,
   if (!Clang)
     return llvm::createStringError("Failed to prepare compiler instance");
 
-  GenerateReducedModuleInterfaceAction Action;
+  GenerateModuleInterfaceAction Action;
   Clang->ExecuteAction(Action);
 
   if (Clang->getDiagnostics().hasErrorOccurred())
