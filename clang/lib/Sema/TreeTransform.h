@@ -9130,6 +9130,10 @@ TreeTransform<Derived>::TransformSpliceSpecifier(SpliceSpecifier *Splice) {
     EnterExpressionEvaluationContext EvalCtx(
         getSema(), Sema::ExpressionEvaluationContext::ConstantEvaluated);
     OpResult = getDerived().TransformExpr(Splice->getOperand());
+    // As in ParseConstantExpression, resolve pending non-odr-uses before
+    // popping the context. Otherwise a local reflection used only as a
+    // splice operand can become a runtime lambda capture.
+    OpResult = getSema().ActOnConstantExpression(OpResult);
   }
   if (OpResult.isInvalid())
     return SpliceError();
