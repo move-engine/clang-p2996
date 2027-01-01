@@ -74,7 +74,8 @@ import M;
 
 // Unguarded non-type reflection passed to my_is_class_type must still be
 // rejected (preserving [meta.reflection.traits]/2 non-type rejection).
-static_assert(!my_is_class_type(^^demo::helper)); // expected-error {{static assertion expression is not an integral constant expression}}
-// expected-error@M.cppm:* {{template argument for template type parameter must be a type}}
+static_assert(!my_is_class_type(^^demo::helper)); // expected-error {{static assertion expression is not an integral constant expression}} \
+                                                  // expected-error {{template argument for template type parameter must be a type}}
 // expected-note@M.cppm:* {{template parameter is declared here}}
+// expected-note@M.cppm:* {{subexpression not valid in a constant expression}}
 // expected-note@*:* {{in call to 'my_is_class_type}}
