@@ -1020,6 +1020,8 @@ consteval auto extract(info r) -> Ty {
 }
 
 consteval auto is_class_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_class_v, {r}));
 }
 
@@ -1515,54 +1517,80 @@ consteval auto bit_size_of(info r) -> size_t {
 // Type trait wrappers
 
 consteval auto is_void_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_void_v, {r}));
 }
 
 consteval auto is_null_pointer_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_null_pointer_v, {r}));
 }
 
 consteval auto is_integral_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_integral_v, {r}));
 }
 
 consteval auto is_floating_point_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_floating_point_v, {r}));
 }
 
 consteval auto is_array_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_array_v, {r}));
 }
 
 consteval auto is_pointer_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_pointer_v, {r}));
 }
 
 consteval auto is_lvalue_reference_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_lvalue_reference_v, {r}));
 }
 
 consteval auto is_rvalue_reference_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_rvalue_reference_v, {r}));
 }
 
 consteval auto is_member_object_pointer_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_member_object_pointer_v, {r}));
 }
 
 consteval auto is_member_function_pointer_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_member_function_pointer_v, {r}));
 }
 
 consteval auto is_enum_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_enum_v, {r}));
 }
 
 consteval auto is_union_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_union_v, {r}));
 }
 
 consteval auto is_function_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_function_v, {r}));
 }
 
@@ -1571,94 +1599,140 @@ consteval auto is_reflection_type(info r) -> bool {
 }
 
 consteval auto is_reference_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_reference_v, {r}));
 }
 
 consteval auto is_arithmetic_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_arithmetic_v, {r}));
 }
 
 consteval auto is_fundamental_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_fundamental_v, {r}));
 }
 
 consteval auto is_object_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_object_v, {r}));
 }
 
 consteval auto is_scalar_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_scalar_v, {r}));
 }
 
 consteval auto is_compound_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_compound_v, {r}));
 }
 
 consteval auto is_member_pointer_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_member_pointer_v, {r}));
 }
 
 consteval auto is_const_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_const_v, {r}));
 }
 
 consteval auto is_volatile_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_volatile_v, {r}));
 }
 
 consteval auto is_trivial_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_trivial_v, {r}));
 }
 
 consteval auto is_trivially_copyable_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_trivially_copyable_v, {r}));
 }
 
 consteval auto is_standard_layout_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_standard_layout_v, {r}));
 }
 
 consteval auto is_empty_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_empty_v, {r}));
 }
 
 consteval auto is_polymorphic_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_polymorphic_v, {r}));
 }
 
 consteval auto is_abstract_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_abstract_v, {r}));
 }
 
 consteval auto is_final_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_final_v, {r}));
 }
 
 consteval auto is_aggregate_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_aggregate_v, {r}));
 }
 
 consteval auto is_consteval_only_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_consteval_only_v, {r}));
 }
 
 consteval auto is_signed_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_signed_v, {r}));
 }
 
 consteval auto is_unsigned_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_unsigned_v, {r}));
 }
 
 consteval auto is_bounded_array_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_bounded_array_v, {r}));
 }
 
 consteval auto is_unbounded_array_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_unbounded_array_v, {r}));
 }
 
 consteval auto is_scoped_enum_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_scoped_enum_v, {r}));
 }
 
@@ -1671,14 +1745,20 @@ consteval auto is_constructible_type(info type, R &&type_args) {
 }
 
 consteval auto is_default_constructible_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_default_constructible_v, {r}));
 }
 
 consteval auto is_copy_constructible_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_copy_constructible_v, {r}));
 }
 
 consteval auto is_move_constructible_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_move_constructible_v, {r}));
 }
 
@@ -1687,10 +1767,14 @@ consteval auto is_assignable_type(info dst, info src) -> bool {
 }
 
 consteval auto is_copy_assignable_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_copy_assignable_v, {r}));
 }
 
 consteval auto is_move_assignable_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_move_assignable_v, {r}));
 }
 
@@ -1699,10 +1783,14 @@ consteval auto is_swappable_with_type(info dst, info src) -> bool {
 }
 
 consteval auto is_swappable_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_swappable_v, {r}));
 }
 
 consteval auto is_destructible_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_destructible_v, {r}));
 }
 
@@ -1715,16 +1803,22 @@ consteval auto is_trivially_constructible_type(info type, R &&type_args) {
 }
 
 consteval auto is_trivially_default_constructible_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_trivially_default_constructible_v,
                                   {r}));
 }
 
 consteval auto is_trivially_copy_constructible_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_trivially_copy_constructible_v,
                                   {r}));
 }
 
 consteval auto is_trivially_move_constructible_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_trivially_move_constructible_v,
                                   {r}));
 }
@@ -1734,14 +1828,20 @@ consteval auto is_trivially_assignable_type(info dst, info src) -> bool {
 }
 
 consteval auto is_trivially_copy_assignable_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_trivially_copy_assignable_v, {r}));
 }
 
 consteval auto is_trivially_move_assignable_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_trivially_move_assignable_v, {r}));
 }
 
 consteval auto is_trivially_destructible_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_trivially_destructible_v, {r}));
 }
 
@@ -1754,14 +1854,20 @@ consteval auto is_nothrow_constructible_type(info type, R &&type_args) {
 }
 
 consteval auto is_nothrow_default_constructible_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_nothrow_default_constructible_v, {r}));
 }
 
 consteval auto is_nothrow_copy_constructible_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_nothrow_copy_constructible_v, {r}));
 }
 
 consteval auto is_nothrow_move_constructible_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_nothrow_move_constructible_v, {r}));
 }
 
@@ -1770,10 +1876,14 @@ consteval auto is_nothrow_assignable_type(info dst, info src) -> bool {
 }
 
 consteval auto is_nothrow_copy_assignable_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_nothrow_copy_assignable_v, {r}));
 }
 
 consteval auto is_nothrow_move_assignable_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_nothrow_move_assignable_v, {r}));
 }
 
@@ -1782,15 +1892,21 @@ consteval auto is_nothrow_swappable_with_type(info dst, info src) -> bool {
 }
 
 consteval auto is_nothrow_swappable_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_nothrow_swappable_v, {r}));
 }
 
 consteval auto is_nothrow_destructible_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_nothrow_destructible_v, {r}));
 }
 
 // TODO(P2996): Not yet implemented in libc++.
 /*consteval auto is_implicit_lifetime_type(info r) -> bool {
+  if (!__metafunction(detail::__metafn_is_type, r))
+    return false;
   return extract<bool>(substitute(^^is_implicit_lifetime_v, {r}));
 }*/
 
