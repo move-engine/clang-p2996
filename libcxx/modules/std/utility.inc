@@ -47,6 +47,12 @@ export namespace std {
   using std::unreachable;
 #endif // _LIBCPP_STD_VER >= 23
 
+#if _LIBCPP_STD_VER >= 26
+  // [constant.wrapper], class template constant_wrapper
+  using std::constant_wrapper;
+  using std::cw;
+#endif
+
   // [intseq], compile-time integer sequences
   using std::index_sequence;
   using std::integer_sequence;

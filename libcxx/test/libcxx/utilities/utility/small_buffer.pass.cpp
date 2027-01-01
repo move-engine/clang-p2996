@@ -18,8 +18,6 @@ TEST_CLANG_DIAGNOSTIC_IGNORED("-Wprivate-header")
 TEST_DIAGNOSTIC_POP
 
 #include <cassert>
-#include <memory>
-#include <utility>
 
 struct NotTriviallyRelocatable {
   char c_;
@@ -45,29 +43,27 @@ int main(int, char**) {
   { // construct/destroy in the same place
     buf.__construct<int>(3);
     assert(*buf.__get<int>() == 3);
-    std::destroy_at(buf.__get<int>());
-    buf.__dealloc<int>();
+    buf.__destroy<int>();
 
     buf.__construct<NotTriviallyRelocatable>(3);
     assert(buf.__get<NotTriviallyRelocatable>()->c_ == 3);
-    std::destroy_at(buf.__get<NotTriviallyRelocatable>());
-    buf.__dealloc<NotTriviallyRelocatable>();
+    buf.__destroy<NotTriviallyRelocatable>();
   }
 
   { // Move the buffer around
     buf.__construct<int>(3);
     assert(*buf.__get<int>() == 3);
-    auto buf2 = std::move(buf);
+    BufferT buf2;
+    buf.__move_to<int>(buf2);
     assert(*buf2.__get<int>() == 3);
-    std::destroy_at(buf2.__get<int>());
-    buf2.__dealloc<int>();
+    buf2.__destroy<int>();
 
     buf.__construct<NotTriviallyRelocatable>(3);
-    assert(buf.__get<NotTriviallyRelocatable>()->c_ == 3);
-    auto buf3 = std::move(buf);
-    assert(buf3.__get<NotTriviallyRelocatable>()->c_ == 3);
-    std::destroy_at(buf3.__get<NotTriviallyRelocatable>());
-    buf3.__dealloc<NotTriviallyRelocatable>();
+    auto* target = buf.__get<NotTriviallyRelocatable>();
+    assert(target->c_ == 3);
+    buf.__move_to<NotTriviallyRelocatable>(buf2);
+    assert(buf2.__get<NotTriviallyRelocatable>() == target);
+    buf2.__destroy<NotTriviallyRelocatable>();
   }
 
   return 0;

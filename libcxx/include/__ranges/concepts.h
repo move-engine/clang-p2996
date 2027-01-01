@@ -16,6 +16,7 @@
 #include <__concepts/movable.h>
 #include <__concepts/same_as.h>
 #include <__config>
+#include <__cstddef/size_t.h>
 #include <__iterator/concepts.h>
 #include <__iterator/incrementable_traits.h>
 #include <__iterator/iter_move.h>
@@ -29,6 +30,7 @@
 #include <__type_traits/add_pointer.h>
 #include <__type_traits/common_reference.h>
 #include <__type_traits/common_type.h>
+#include <__type_traits/integral_constant.h>
 #include <__type_traits/is_reference.h>
 #include <__type_traits/remove_cvref.h>
 #include <__type_traits/remove_reference.h>
@@ -83,6 +85,11 @@ using range_common_reference_t = iter_common_reference_t<iterator_t<_Rp>>;
 // [range.sized]
 template <class _Tp>
 concept sized_range = range<_Tp> && requires(_Tp& __t) { ranges::size(__t); };
+
+template <class _Tp>
+concept __static_sized_range = sized_range<_Tp> && requires(_Tp& __t) {
+  typename integral_constant<size_t, ranges::size(__t)>;
+};
 
 template <sized_range _Rp>
 using range_size_t = decltype(ranges::size(std::declval<_Rp&>()));

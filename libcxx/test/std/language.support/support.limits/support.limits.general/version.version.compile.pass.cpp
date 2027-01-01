@@ -172,6 +172,10 @@
 #    error "__cpp_lib_concepts should not be defined before c++20"
 #  endif
 
+#  ifdef __cpp_lib_constant_wrapper
+#    error "__cpp_lib_constant_wrapper should not be defined before c++26"
+#  endif
+
 #  ifdef __cpp_lib_constexpr_algorithms
 #    error "__cpp_lib_constexpr_algorithms should not be defined before c++20"
 #  endif
@@ -1066,6 +1070,10 @@
 
 #  ifdef __cpp_lib_concepts
 #    error "__cpp_lib_concepts should not be defined before c++20"
+#  endif
+
+#  ifdef __cpp_lib_constant_wrapper
+#    error "__cpp_lib_constant_wrapper should not be defined before c++26"
 #  endif
 
 #  ifdef __cpp_lib_constexpr_algorithms
@@ -2064,6 +2072,10 @@
 
 #  ifdef __cpp_lib_concepts
 #    error "__cpp_lib_concepts should not be defined before c++20"
+#  endif
+
+#  ifdef __cpp_lib_constant_wrapper
+#    error "__cpp_lib_constant_wrapper should not be defined before c++26"
 #  endif
 
 #  ifdef __cpp_lib_constexpr_algorithms
@@ -3293,6 +3305,10 @@
 #  endif
 #  if __cpp_lib_concepts != 202002L
 #    error "__cpp_lib_concepts should have the value 202002L in c++20"
+#  endif
+
+#  ifdef __cpp_lib_constant_wrapper
+#    error "__cpp_lib_constant_wrapper should not be defined before c++26"
 #  endif
 
 #  ifndef __cpp_lib_constexpr_algorithms
@@ -4740,6 +4756,10 @@
 #    error "__cpp_lib_concepts should have the value 202002L in c++23"
 #  endif
 
+#  ifdef __cpp_lib_constant_wrapper
+#    error "__cpp_lib_constant_wrapper should not be defined before c++26"
+#  endif
+
 #  ifndef __cpp_lib_constexpr_algorithms
 #    error "__cpp_lib_constexpr_algorithms should be defined in c++23"
 #  endif
@@ -5446,7 +5466,7 @@
 #    error "__cpp_lib_move_iterator_concept should have the value 202207L in c++23"
 #  endif
 
-#  if !defined(_LIBCPP_VERSION)
+#  if !defined(_LIBCPP_VERSION) || _LIBCPP_HAS_EXPERIMENTAL_MOVE_ONLY_FUNCTION
 #    ifndef __cpp_lib_move_only_function
 #      error "__cpp_lib_move_only_function should be defined in c++23"
 #    endif
@@ -5455,7 +5475,7 @@
 #    endif
 #  else
 #    ifdef __cpp_lib_move_only_function
-#      error "__cpp_lib_move_only_function should not be defined because it is unimplemented in libc++!"
+#      error "__cpp_lib_move_only_function should not be defined when the requirement '!defined(_LIBCPP_VERSION) || _LIBCPP_HAS_EXPERIMENTAL_MOVE_ONLY_FUNCTION' is not met!"
 #    endif
 #  endif
 
@@ -6413,6 +6433,13 @@
 #    error "__cpp_lib_concepts should have the value 202002L in c++26"
 #  endif
 
+#  ifndef __cpp_lib_constant_wrapper
+#    error "__cpp_lib_constant_wrapper should be defined in c++26"
+#  endif
+#  if __cpp_lib_constant_wrapper != 202606L
+#    error "__cpp_lib_constant_wrapper should have the value 202606L in c++26"
+#  endif
+
 #  ifndef __cpp_lib_constexpr_algorithms
 #    error "__cpp_lib_constexpr_algorithms should be defined in c++26"
 #  endif
@@ -6896,17 +6923,11 @@
 #    endif
 #  endif
 
-#  if !defined(_LIBCPP_VERSION)
-#    ifndef __cpp_lib_function_ref
-#      error "__cpp_lib_function_ref should be defined in c++26"
-#    endif
-#    if __cpp_lib_function_ref != 202306L
-#      error "__cpp_lib_function_ref should have the value 202306L in c++26"
-#    endif
-#  else
-#    ifdef __cpp_lib_function_ref
-#      error "__cpp_lib_function_ref should not be defined because it is unimplemented in libc++!"
-#    endif
+#  ifndef __cpp_lib_function_ref
+#    error "__cpp_lib_function_ref should be defined in c++26"
+#  endif
+#  if __cpp_lib_function_ref != 202603L
+#    error "__cpp_lib_function_ref should have the value 202603L in c++26"
 #  endif
 
 #  ifndef __cpp_lib_gcd_lcm
@@ -6990,16 +7011,16 @@
 #    error "__cpp_lib_incomplete_container_elements should have the value 201505L in c++26"
 #  endif
 
-#  if !defined(_LIBCPP_VERSION)
+#  if !defined(_LIBCPP_VERSION) || _LIBCPP_HAS_EXPERIMENTAL_INPLACE_VECTOR
 #    ifndef __cpp_lib_inplace_vector
 #      error "__cpp_lib_inplace_vector should be defined in c++26"
 #    endif
-#    if __cpp_lib_inplace_vector != 202406L
-#      error "__cpp_lib_inplace_vector should have the value 202406L in c++26"
+#    if __cpp_lib_inplace_vector != 202603L
+#      error "__cpp_lib_inplace_vector should have the value 202603L in c++26"
 #    endif
 #  else
 #    ifdef __cpp_lib_inplace_vector
-#      error "__cpp_lib_inplace_vector should not be defined because it is unimplemented in libc++!"
+#      error "__cpp_lib_inplace_vector should not be defined when the requirement '!defined(_LIBCPP_VERSION) || _LIBCPP_HAS_EXPERIMENTAL_INPLACE_VECTOR' is not met!"
 #    endif
 #  endif
 
@@ -7329,7 +7350,7 @@
 #    error "__cpp_lib_move_iterator_concept should have the value 202207L in c++26"
 #  endif
 
-#  if !defined(_LIBCPP_VERSION)
+#  if !defined(_LIBCPP_VERSION) || _LIBCPP_HAS_EXPERIMENTAL_MOVE_ONLY_FUNCTION
 #    ifndef __cpp_lib_move_only_function
 #      error "__cpp_lib_move_only_function should be defined in c++26"
 #    endif
@@ -7338,7 +7359,7 @@
 #    endif
 #  else
 #    ifdef __cpp_lib_move_only_function
-#      error "__cpp_lib_move_only_function should not be defined because it is unimplemented in libc++!"
+#      error "__cpp_lib_move_only_function should not be defined when the requirement '!defined(_LIBCPP_VERSION) || _LIBCPP_HAS_EXPERIMENTAL_MOVE_ONLY_FUNCTION' is not met!"
 #    endif
 #  endif
 
@@ -7373,11 +7394,11 @@
 #  ifndef __cpp_lib_optional
 #    error "__cpp_lib_optional should be defined in c++26"
 #  endif
-#  if __cpp_lib_optional != 202110L
-#    error "__cpp_lib_optional should have the value 202110L in c++26"
+#  if __cpp_lib_optional != 202506L
+#    error "__cpp_lib_optional should have the value 202506L in c++26"
 #  endif
 
-#  if !defined(_LIBCPP_VERSION)
+#  if !defined(_LIBCPP_VERSION) || _LIBCPP_HAS_EXPERIMENTAL_OPTIONAL_ITERATOR
 #    ifndef __cpp_lib_optional_range_support
 #      error "__cpp_lib_optional_range_support should be defined in c++26"
 #    endif
@@ -7386,7 +7407,7 @@
 #    endif
 #  else
 #    ifdef __cpp_lib_optional_range_support
-#      error "__cpp_lib_optional_range_support should not be defined because it is unimplemented in libc++!"
+#      error "__cpp_lib_optional_range_support should not be defined when the requirement '!defined(_LIBCPP_VERSION) || _LIBCPP_HAS_EXPERIMENTAL_OPTIONAL_ITERATOR' is not met!"
 #    endif
 #  endif
 

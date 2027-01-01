@@ -91,12 +91,19 @@ export namespace std {
 
   using std::function;
 
+#if _LIBCPP_STD_VER >= 26
+  // [func.wrap.ref], non-owning wrapper
+  using std::function_ref;
+#endif
+
   using std::swap;
 
   using std::operator==;
 
-  // [func.wrap.move], move only wrapper
-  // using std::move_only_function;
+  // [func.wrap.move], move-only wrapper
+#if _LIBCPP_STD_VER >= 23 && _LIBCPP_HAS_EXPERIMENTAL_MOVE_ONLY_FUNCTION
+  using std::move_only_function;
+#endif
 
   // [func.search], searchers
   using std::default_searcher;

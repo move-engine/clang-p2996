@@ -17,5 +17,5 @@
 
 void f() {
     std::optional<std::in_place_t> opt; // expected-note {{requested here}}
-    // expected-error@optional:* {{instantiation of optional with in_place_t is ill-formed}}
+    // expected-error@*:* {{instantiation of optional with in_place_t is ill-formed}}
 }

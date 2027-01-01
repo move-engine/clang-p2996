@@ -18,6 +18,10 @@
 
 #include <version>
 
+#if !_LIBCPP_HAS_EXPERIMENTAL_MOVE_ONLY_FUNCTION
+#  error "-fexperimental-library should enable move_only_function"
+#endif
+
 #if !_LIBCPP_HAS_EXPERIMENTAL_PSTL
 #  error "-fexperimental-library should enable the PSTL"
 #endif
