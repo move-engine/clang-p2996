@@ -219,6 +219,29 @@ namespace PR48606 {
   static_assert(h());
 }
 
+namespace constexpr_if_cleanup {
+struct Buffer {
+  int *p;
+  constexpr ~Buffer() { delete p; }
+  constexpr bool empty() const { return !p; }
+};
+consteval Buffer make(bool allocate) {
+  return {allocate ? new int(42) : nullptr};
+}
+template<bool Allocate> constexpr int select() {
+  if constexpr (make(Allocate).empty())
+    return 1;
+  else
+    return 2;
+}
+static_assert(select<true>() == 2);
+static_assert(select<false>() == 1);
+
+void leak() {
+  if constexpr (*(new int(1))) {} // expected-error {{constexpr if condition is not a constant expression}} expected-note {{allocation performed here was not deallocated}}
+}
+}
+
 namespace GH62462 {
 
 class string {
@@ -239,6 +262,9 @@ void test() {};
 
 void f() {
     test<string().size()>();
+    if constexpr (string().size() == 4) {
+      test<4>();
+    }
 }
 
 }

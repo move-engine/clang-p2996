@@ -197,9 +197,10 @@ class ASTDeclReader : public DeclVisitor<ASTDeclReader, void> {
 
   Module *readModule() { return Record.getSubmodule(readSubmoduleID()); }
 
-  void ReadCXXRecordDefinition(CXXRecordDecl *D, bool Update,
-                               Decl *LambdaContext = nullptr,
-                               unsigned IndexInLambdaContext = 0);
+  void ReadCXXRecordDefinition(
+      CXXRecordDecl *D, bool Update, Decl *LambdaContext = nullptr,
+      unsigned IndexInLambdaContext = 0,
+      CXXRecordDecl::LambdaDefinitionData *LambdaData = nullptr);
   void ReadCXXDefinitionData(struct CXXRecordDecl::DefinitionData &Data,
                              const CXXRecordDecl *D, Decl *LambdaContext,
                              unsigned IndexInLambdaContext);
@@ -2169,9 +2170,10 @@ void ASTDeclMerger::MergeDefinitionData(
         {MergeDD.Definition, &MergeDD});
 }
 
-void ASTDeclReader::ReadCXXRecordDefinition(CXXRecordDecl *D, bool Update,
-                                            Decl *LambdaContext,
-                                            unsigned IndexInLambdaContext) {
+void ASTDeclReader::ReadCXXRecordDefinition(
+    CXXRecordDecl *D, bool Update, Decl *LambdaContext,
+    unsigned IndexInLambdaContext,
+    CXXRecordDecl::LambdaDefinitionData *LambdaData) {
   struct CXXRecordDecl::DefinitionData *DD;
   ASTContext &C = Reader.getContext();
 
@@ -2180,7 +2182,10 @@ void ASTDeclReader::ReadCXXRecordDefinition(CXXRecordDecl *D, bool Update,
   bool IsLambda = Record.readInt();
   assert(!(IsLambda && Update) &&
          "lambda definition should not be added by update record");
-  if (IsLambda)
+  if (LambdaData) {
+    assert(IsLambda && "preallocated lambda data for non-lambda");
+    DD = LambdaData;
+  } else if (IsLambda)
     DD = new (C) CXXRecordDecl::LambdaDefinitionData(
         D, nullptr, CXXRecordDecl::LDK_Unknown, false, LCD_None);
   else
@@ -2225,7 +2230,7 @@ RedeclarableResult ASTDeclReader::VisitCXXRecordDeclImpl(CXXRecordDecl *D) {
     CXXLambda
   };
 
-  Decl *LambdaContext = nullptr;
+  GlobalDeclID LambdaContextID;
   unsigned IndexInLambdaContext = 0;
 
   switch ((CXXRecKind)Record.readInt()) {
@@ -2260,11 +2265,9 @@ RedeclarableResult ASTDeclReader::VisitCXXRecordDeclImpl(CXXRecordDecl *D) {
     break;
   }
   case CXXLambda: {
-    LambdaContext = readDecl();
-    if (LambdaContext)
+    LambdaContextID = readDeclID();
+    if (LambdaContextID.isValid())
       IndexInLambdaContext = Record.readInt();
-    if (LambdaContext)
-      MergeImpl.mergeLambda(D, Redecl, *LambdaContext, IndexInLambdaContext);
     else
       // If we don't have a mangling context, treat this like any other
       // declaration.
@@ -2274,9 +2277,23 @@ RedeclarableResult ASTDeclReader::VisitCXXRecordDeclImpl(CXXRecordDecl *D) {
   }
 
   bool WasDefinition = Record.readInt();
+  Decl *LambdaContext = nullptr;
+  CXXRecordDecl::LambdaDefinitionData *LambdaData = nullptr;
+  if (LambdaContextID.isValid()) {
+    // The context variable's cached initializer can refer back to a closure
+    // method. Publish the closure's storage before following that edge: a
+    // placeholder for an ordinary record cannot hold lambda definition data.
+    if (WasDefinition && !D->getCanonicalDecl()->DefinitionData) {
+      LambdaData = new (C) CXXRecordDecl::LambdaDefinitionData(
+          D, nullptr, CXXRecordDecl::LDK_Unknown, false, LCD_None);
+      D->DefinitionData = LambdaData;
+    }
+    LambdaContext = Reader.GetDecl(LambdaContextID);
+    MergeImpl.mergeLambda(D, Redecl, *LambdaContext, IndexInLambdaContext);
+  }
   if (WasDefinition)
     ReadCXXRecordDefinition(D, /*Update=*/false, LambdaContext,
-                            IndexInLambdaContext);
+                            IndexInLambdaContext, LambdaData);
   else
     // Propagate DefinitionData pointer from the canonical declaration.
     D->DefinitionData = D->getCanonicalDecl()->DefinitionData;
@@ -2770,7 +2787,7 @@ void ASTDeclReader::VisitStaticAssertDecl(StaticAssertDecl *D) {
   VisitDecl(D);
   D->AssertExprAndFailed.setPointer(Record.readExpr());
   D->AssertExprAndFailed.setInt(Record.readInt());
-  D->Message = cast_or_null<StringLiteral>(Record.readExpr());
+  D->Message = Record.readExpr();
   D->RParenLoc = readSourceLocation();
 }
 

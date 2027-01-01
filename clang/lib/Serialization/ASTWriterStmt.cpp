@@ -476,6 +476,9 @@ void ASTStmtWriter::VisitCXXReflectExpr(CXXReflectExpr *E) {
   } else {
     Record.AddAPValue(E->getReflection());
     Record.AddSourceRange(E->getOperandRange());
+    Record.AddDeclRef(E->getNamedOperand());
+    if (E->getNamedOperand())
+      Record.AddNestedNameSpecifierLoc(E->getQualifierLoc());
   }
   Code = serialization::EXPR_REFLECT;
 }

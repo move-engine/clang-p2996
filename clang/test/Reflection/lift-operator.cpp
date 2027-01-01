@@ -246,6 +246,29 @@ static_assert(^^foo == ^^::bb_clang_p2996_issue_73_regression_test::foo);
 static_assert(^^tfoo == ^^::bb_clang_p2996_issue_73_regression_test::tfoo);
 }  // namespace bb_clang_p2996_issue_73_regression_test
 
+namespace binary_operator_after_name {
+template <class A, class B>
+concept same_as = __is_same(A, B);
+
+struct Schema {
+  int graph;
+  using Type = int;
+};
+template <class T> consteval bool matches(bool condition) {
+  return ^^Schema::graph == ^^T::graph && condition;
+}
+template <class T> consteval bool matches_type() {
+  return ^^Schema::graph == ^^T::graph && same_as<decltype(T::graph), int>;
+}
+static_assert(matches_type<Schema>());
+static_assert(matches<Schema>(true));
+static_assert(!matches<Schema>(false));
+static_assert(^^Schema::graph == ^^Schema::graph && true);
+static_assert((^^Schema::Type &&) == ^^int &&);
+static_assert((^^Schema::Type &) == ^^int &);
+static_assert(^^Schema::Type * == ^^int *);
+} // namespace binary_operator_after_name
+
                    // =======================================
                    // bb_clang_p2996_issue_11_regression_test
                    // =======================================

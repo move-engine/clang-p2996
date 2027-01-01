@@ -3181,11 +3181,12 @@ void Parser::ParseAnnotationSpecifier(ParsedAttributes &Attrs,
 
   ArgsVector ArgExprs;
   ArgExprs.push_back(AnnotExpr.get());
-  Attrs.addNew(&Placeholder, EqLoc, {}, ArgExprs.data(), 1,
+  SourceRange Range(EqLoc, AnnotExpr.get()->getEndLoc());
+  Attrs.addNew(&Placeholder, Range, {}, ArgExprs.data(), 1,
                ParsedAttr::Form::Annotation());
 
   if (EndLoc)
-    *EndLoc = AnnotExpr.get()->getEndLoc();
+    *EndLoc = Range.getEnd();
 }
 
 void Parser::DistributeCLateParsedAttrs(Decl *Dcl,

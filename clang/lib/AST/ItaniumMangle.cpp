@@ -5008,13 +5008,13 @@ void CXXNameMangler::mangleReflection(const APValue &R) {
   }
   case ReflectionKind::Parameter: {
     auto *PVD = R.getReflectedParameter();
-    if (const FunctionDecl *Func
-        = dyn_cast<FunctionDecl>(PVD->getDeclContext())) {
+    if (const auto *Func = dyn_cast<FunctionDecl>(PVD->getDeclContext())) {
+      // A reflected parameter can be a template argument outside its
+      // function. Its position alone does not identify the parameter.
       Out << 'p';
-      unsigned Num = Func->getNumParams() - PVD->getFunctionScopeIndex();
-      if (Num > 1)
-        mangleNumber(Num - 2);
+      mangleNumber(PVD->getFunctionScopeIndex());
       Out << '_';
+      mangle(getParentOfLocalEntity(Func));
     }
     break;
   }

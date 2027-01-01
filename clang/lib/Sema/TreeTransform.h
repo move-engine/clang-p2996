@@ -4584,15 +4584,12 @@ Sema::ConditionResult TreeTransform<Derived>::TransformCondition(
   }
 
   if (Expr) {
-    ExprResult CondExpr;
-    if (Kind == Sema::ConditionKind::ConstexprIf) {
-      EnterExpressionEvaluationContext Context(
-            getSema(),
-            Sema::ExpressionEvaluationContext::ImmediateFunctionContext);
-      CondExpr = getDerived().TransformExpr(Expr);
-    } else {
-      CondExpr = getDerived().TransformExpr(Expr);
-    }
+    EnterExpressionEvaluationContext Context(
+        getSema(), Sema::ExpressionEvaluationContext::ImmediateFunctionContext,
+        /*LambdaContextDecl=*/nullptr,
+        /*ExprContext=*/Sema::ExpressionEvaluationContextRecord::EK_Other,
+        /*ShouldEnter=*/Kind == Sema::ConditionKind::ConstexprIf);
+    ExprResult CondExpr = getDerived().TransformExpr(Expr);
 
     if (CondExpr.isInvalid())
       return Sema::ConditionError();

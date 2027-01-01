@@ -1029,12 +1029,16 @@ Error llvm::writeToOutput(StringRef OutputFileName,
 
   raw_fd_ostream Out(Temp->FD, false);
 
-  if (Error E = Write(Out)) {
-    if (Error DiscardError = Temp->discard())
-      return joinErrors(std::move(E), std::move(DiscardError));
-    return E;
-  }
+  // Drain buffered bytes while the descriptor is still open, even when the
+  // writer failed. Never commit a partial file or leave an error for the
+  // stream destructor to report as fatal.
+  Error E = Write(Out);
   Out.flush();
-
+  if (auto EC = Out.error()) {
+    Out.clear_error();
+    E = joinErrors(std::move(E), createFileError(OutputFileName, EC));
+  }
+  if (E)
+    return joinErrors(std::move(E), Temp->discard());
   return Temp->keep(OutputFileName);
 }

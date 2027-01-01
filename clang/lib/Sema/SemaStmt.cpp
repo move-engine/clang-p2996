@@ -3621,8 +3621,17 @@ StmtResult Sema::ActOnCapScopeReturnStmt(SourceLocation ReturnLoc,
   // pickier with blocks than for normal functions because we don't have GCC
   // compatibility to worry about here.
   if (FnRetType->isDependentType()) {
-    // Delay processing for now.  TODO: there are lots of dependent
-    // types we can conclusively prove aren't void.
+    // Deduction waits for instantiation, but returning a known scalar by
+    // value will read it. Account for that conversion before deciding
+    // whether the lambda needs to capture a constexpr local.
+    if (HasDeducedReturnType && RetValExp && RetValExp->isGLValue() &&
+        RetValExp->getType()->isScalarType() && isa<AutoType>(FnRetType) &&
+        !cast<AutoType>(FnRetType)->isDecltypeAuto()) {
+      ExprResult Result = CheckLValueToRValueConversionOperand(RetValExp);
+      if (Result.isInvalid())
+        return StmtError();
+      RetValExp = Result.get();
+    }
   } else if (FnRetType->isVoidType()) {
     if (RetValExp && !isa<InitListExpr>(RetValExp) &&
         !(getLangOpts().CPlusPlus &&

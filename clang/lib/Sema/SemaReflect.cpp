@@ -431,7 +431,8 @@ public:
 
       DeclResult Result = S.CheckVarTemplateId(TD, InstantiateLoc,
                                                InstantiateLoc, TAListInfo);
-      if (Result.isInvalid())
+      // A dependent template-id has no specialization yet.
+      if (!Result.isUsable())
         return nullptr;
       Spec = cast<VarTemplateSpecializationDecl>(Result.get());
 
@@ -1025,10 +1026,18 @@ ExprResult Sema::ActOnCXXReflectExpr(SourceLocation OpLoc,
   }
 
   NamedDecl *ND = Found.getRepresentativeDecl();
+  auto Named = [&](ExprResult Result) {
+    if (Result.isUsable() && NameInfo.getName().isIdentifier()) {
+      auto *E = cast<CXXReflectExpr>(Result.get());
+      if (!E->hasDependentSubExpr())
+        E->setNamedOperand(ND, SS.getWithLocInContext(Context));
+    }
+    return Result;
+  };
 
   if (auto *USD = dyn_cast<UsingShadowDecl>(ND)) {
     if (getLangOpts().EntityProxyReflection)
-      return BuildCXXReflectExpr(OpLoc, NameInfo.getBeginLoc(), USD);
+      return Named(BuildCXXReflectExpr(OpLoc, NameInfo.getBeginLoc(), USD));
     else {
       Diag(SS.getBeginLoc(), diag::err_reflect_using_declarator);
       return ExprError();
@@ -1037,7 +1046,7 @@ ExprResult Sema::ActOnCXXReflectExpr(SourceLocation OpLoc,
 
   if (auto *TD = dyn_cast<TypeDecl>(ND)) {
     QualType QT = Context.getTypeDeclType(TD);
-    return BuildCXXReflectExpr(OpLoc, NameInfo.getBeginLoc(), QT);
+    return Named(BuildCXXReflectExpr(OpLoc, NameInfo.getBeginLoc(), QT));
   }
 
   if (TArgs) {
@@ -1049,11 +1058,11 @@ ExprResult Sema::ActOnCXXReflectExpr(SourceLocation OpLoc,
     if (Result.isInvalid())
       return ExprError();
 
-    return BuildCXXReflectExpr(OpLoc, Result.get());
+    return Named(BuildCXXReflectExpr(OpLoc, Result.get()));
   }
 
   if (isa<NamespaceDecl, NamespaceAliasDecl, TranslationUnitDecl>(ND))
-    return BuildCXXReflectExpr(OpLoc, NameInfo.getBeginLoc(), ND);
+    return Named(BuildCXXReflectExpr(OpLoc, NameInfo.getBeginLoc(), ND));
 
   if (auto *VD = dyn_cast<VarDecl>(ND);
       VD && CheckReflectVar(*this, VD, Id.getSourceRange()))
@@ -1061,15 +1070,15 @@ ExprResult Sema::ActOnCXXReflectExpr(SourceLocation OpLoc,
 
   if (isa<VarDecl, BindingDecl, FunctionDecl, FieldDecl, EnumConstantDecl,
           NonTypeTemplateParmDecl, UnresolvedUsingValueDecl>(ND))
-    return BuildCXXReflectExpr(OpLoc, NameInfo.getBeginLoc(), ND);
+    return Named(BuildCXXReflectExpr(OpLoc, NameInfo.getBeginLoc(), ND));
 
   if (auto *TD = dyn_cast<TemplateDecl>(ND))
-    return BuildCXXReflectExpr(OpLoc, NameInfo.getBeginLoc(),
-                               TemplateName(TD));
+    return Named(BuildCXXReflectExpr(OpLoc, NameInfo.getBeginLoc(),
+                                     TemplateName(TD)));
 
   if (auto *IFD = dyn_cast<IndirectFieldDecl>(ND))
-    return BuildCXXReflectExpr(OpLoc, NameInfo.getBeginLoc(),
-                               IFD->getAnonField());
+    return Named(BuildCXXReflectExpr(OpLoc, NameInfo.getBeginLoc(),
+                                     IFD->getAnonField()));
 
   llvm_unreachable("unknown reflection operand!");
 }

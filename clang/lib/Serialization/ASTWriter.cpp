@@ -7346,8 +7346,13 @@ void ASTRecordWriter::AddVarDeclInit(const VarDecl *VD) {
     Val |= (ES->HasConstantInitialization ? 2 : 0);
     Val |= (ES->HasConstantDestruction ? 4 : 0);
     APValue *Evaluated = VD->getEvaluatedValue();
-    // If the evaluated result is constant, emit it.
-    if (Evaluated && (Evaluated->isInt() || Evaluated->isFloat()))
+    // Reflection queries can depend on the declarations visible at the
+    // initializer. Re-evaluating a constexpr object in an importer can change
+    // its value, even when its type contains no reflections.
+    if (Evaluated && !Evaluated->isAbsent() &&
+        (Evaluated->isInt() || Evaluated->isFloat() ||
+         (ES->HasConstantInitialization && VD->isConstexpr() &&
+          VD->hasGlobalStorage() && getASTContext().getLangOpts().Reflection)))
       Val |= 8;
   }
   push_back(Val);

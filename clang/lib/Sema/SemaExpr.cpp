@@ -19254,11 +19254,10 @@ bool Sema::tryCaptureVariable(
   if (VD) {
     if (VD->isInitCapture())
       VarDC = VarDC->getParent();
-    // Constexpr expansion variables (including reflections) don't need to be
-    // captured during synthesis - they're compile-time constants specific to
-    // each expansion iteration. Return early to avoid capture analysis.
-    if (VD->isConstexpr() && VD->isUsableInConstantExpressions(Context) &&
-        IsSynthesizingExpansionStmt)
+    // Reflections have no run-time storage. Other constexpr locals can be
+    // odr-used by a lambda in an expansion, e.g. as a member call's object.
+    if (IsSynthesizingExpansionStmt && VD->getType()->isConstevalOnly() &&
+        VD->isConstexpr() && VD->isUsableInConstantExpressions(Context))
       return true;
   } else {
     VD = Var->getPotentiallyDecomposedVarDecl();
@@ -19313,7 +19312,6 @@ bool Sema::tryCaptureVariable(
   bool Nested = false;
   bool Explicit = (Kind != TryCaptureKind::Implicit);
   unsigned FunctionScopesIndex = MaxFunctionScopesIndex;
-  bool TraversedExpansionStmt = false;
   do {
 
     LambdaScopeInfo *LSI = nullptr;
@@ -19361,7 +19359,6 @@ bool Sema::tryCaptureVariable(
     // Expansion statements are DeclContexts but don't have FunctionScopeInfo
     // entries. Just traverse through them.
     if (isa<ExpansionStmtDecl>(DC)) {
-      TraversedExpansionStmt = true;
       DC = ParentDC;
       continue;
     }
@@ -19490,30 +19487,18 @@ bool Sema::tryCaptureVariable(
     if (CSI->ImpCaptureStyle == CapturingScopeInfo::ImpCap_None && !Explicit) {
       // No capture-default, and this is not an explicit capture
       // so cannot capture this variable.
-      // Exception: Non-type template parameters and constexpr expansion variables
-      // don't need to be captured - they're compile-time constants.
+      // Template arguments and consteval-only values have no run-time
+      // capture. Even a constexpr scalar needs a capture if its address
+      // is taken.
       if (isa<NonTypeTemplateParmDecl>(Var)) {
         // Successfully "captured" (no actual capture needed)
         FunctionScopesIndex = MaxFunctionScopesIndex - 1;
         break;
       }
-      // Only skip capture for constexpr variables usable in constant expressions.
-      // This includes expansion variables (scalars and reflections) but we need to
-      // be careful not to include regular constexpr struct variables.
-      // During expansion synthesis or when we've traversed an expansion statement,
-      // allow skipping capture. Otherwise, require the variable to have scalar or
-      // consteval-only type (not regular structs).
-      bool InExpansionStmt = IsSynthesizingExpansionStmt || TraversedExpansionStmt;
-      if (VD && VD->isConstexpr() && VD->isUsableInConstantExpressions(Context)) {
-        bool AllowSkipCapture = InExpansionStmt ||
-                                 Var->getType()->isScalarType() ||
-                                 Var->getType()->isConstevalOnly();
-        if (AllowSkipCapture) {
-          // Constexpr expansion variables (or other compile-time constants)
-          // don't need to be captured.
-          FunctionScopesIndex = MaxFunctionScopesIndex - 1;
-          break;
-        }
+      if (Var->getType()->isConstevalOnly() && VD->isConstexpr() &&
+          VD->isUsableInConstantExpressions(Context)) {
+        FunctionScopesIndex = MaxFunctionScopesIndex - 1;
+        break;
       }
       if (BuildAndDiagnose) {
         Diag(ExprLoc, diag::err_lambda_impcap) << Var;
@@ -20259,15 +20244,14 @@ static void DoMarkVarDeclReferenced(
     break;
 
   case OdrUseContext::Used:
-    // If we might later find that this expression isn't actually an odr-use,
-    // delay the marking. But during expansion statement synthesis, we need
-    // immediate capture so lambda closures are properly constructed.
-    if (E && Var->isUsableInConstantExpressions(SemaRef.Context) &&
-        !SemaRef.isSynthesizingExpansionStmt())
-      SemaRef.MaybeODRUseExprs.insert(E);
-    else if (SemaRef.isSynthesizingExpansionStmt() &&
-             isDeclaredInExpansionStmtDecl(Var))
+    // An expansion pattern is not a concrete iteration. In a concrete
+    // iteration, defer the decision until we know whether the expression
+    // undergoes lvalue-to-rvalue conversion, just as outside an expansion.
+    if (SemaRef.isSynthesizingExpansionStmt() &&
+        isDeclaredInExpansionStmtDecl(Var))
       Var->markUsed(SemaRef.Context);
+    else if (E && Var->isUsableInConstantExpressions(SemaRef.Context))
+      SemaRef.MaybeODRUseExprs.insert(E);
     else
       MarkVarDeclODRUsed(Var, Loc, SemaRef);
     break;

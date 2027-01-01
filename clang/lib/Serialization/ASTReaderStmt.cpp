@@ -503,6 +503,8 @@ void ASTStmtReader::VisitCXXReflectExpr(CXXReflectExpr *E) {
   } else {
     E->setAPValue(Record.readAPValue());
     E->setOperandRange(Record.readSourceRange());
+    if (auto *D = Record.readDeclAs<NamedDecl>())
+      E->setNamedOperand(D, Record.readNestedNameSpecifierLoc());
   }
 }
 

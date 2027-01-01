@@ -20,6 +20,19 @@ constexpr int dispatch() {
 }
 static_assert(dispatch() == 1);
 
+template <class C> constexpr auto connect() -> void (*)(C &) {
+  constexpr auto method = ^^C::press;
+  return [](C &target) {
+    [&](auto... args) { target.[:method:](args...); }();
+  };
+}
+
+static_assert([] {
+  Controller c;
+  connect<Controller>()(c);
+  return c.hits == 1;
+}());
+
 void explicit_capture() {
   constexpr auto method = ^^Controller::press;
   (void)[method] {}; // expected-error 2 {{expressions of consteval-only type}}

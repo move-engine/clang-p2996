@@ -5461,6 +5461,11 @@ class CXXReflectExpr : public Expr {
   SourceLocation OperatorLoc;
   SourceRange OperandRange;
 
+  // Lookup can canonicalize the reflected value or erase the qualifier.
+  // Retain the written name separately from the value for source tools.
+  NamedDecl *NamedOperand = nullptr;
+  NestedNameSpecifierLoc QualifierLoc;
+
   CXXReflectExpr(const ASTContext &C, QualType ExprTy, APValue RV);
   CXXReflectExpr(const ASTContext &C, QualType ExprTy, Expr *DepSubExpr);
   CXXReflectExpr(EmptyShell Empty);
@@ -5496,6 +5501,12 @@ public:
   /// Returns location of the '^'-operator.
   SourceLocation getOperatorLoc() const { return OperatorLoc; }
   SourceRange getOperandRange() const { return OperandRange; }
+  NamedDecl *getNamedOperand() const { return NamedOperand; }
+  NestedNameSpecifierLoc getQualifierLoc() const { return QualifierLoc; }
+  void setNamedOperand(NamedDecl *D, NestedNameSpecifierLoc Qualifier) {
+    NamedOperand = D;
+    QualifierLoc = Qualifier;
+  }
 
   /// Sets the APValue operand.
   void setAPValue(APValue RV) {
