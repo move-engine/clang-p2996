@@ -1486,9 +1486,10 @@ static Decl *findIterableMember(MetaActions &Meta, ASTContext &C, Decl *D,
     if (isReflectableDecl(Meta, C, D))
       return D;
 
-    // Handle the case where the first Decl is a LinkageSpecDecl.
-    if (auto *LSDecl = dyn_cast_or_null<LinkageSpecDecl>(D)) {
-      Decl *RecD = findIterableMember(Meta, C, *LSDecl->decls_begin(), true);
+    // Handle the case where the first Decl is a LinkageSpecDecl or ExportDecl.
+    if (auto *InnerDC = dyn_cast_or_null<DeclContext>(D);
+        InnerDC && isa<LinkageSpecDecl, ExportDecl>(D)) {
+      Decl *RecD = findIterableMember(Meta, C, *InnerDC->decls_begin(), true);
       if (RecD) return RecD;
     }
   }
@@ -1525,15 +1526,17 @@ static Decl *findIterableMember(MetaActions &Meta, ASTContext &C, Decl *D,
       D = D->getPrevMultDCDeclInSemaContext();
     }
 
-    // We need to recursively descend into LinkageSpecDecls to iterate over the
-    // members declared therein (e.g., `extern "C"` blocks).
-    if (auto *LSDecl = dyn_cast_or_null<LinkageSpecDecl>(D)) {
-      Decl *RecD = findIterableMember(Meta, C, *LSDecl->decls_begin(), true);
+    // We need to recursively descend into LinkageSpecDecls and ExportDecls to
+    // iterate over the members declared therein (e.g., `extern "C"` or
+    // `export` blocks).
+    if (auto *InnerDC = dyn_cast_or_null<DeclContext>(D);
+        InnerDC && isa<LinkageSpecDecl, ExportDecl>(D)) {
+      Decl *RecD = findIterableMember(Meta, C, *InnerDC->decls_begin(), true);
       if (RecD) return RecD;
     }
 
-    // Pop back out of a recursively entered LinkageSpecDecl.
-    if (!D && isa<LinkageSpecDecl>(DC))
+    // Pop back out of a recursively entered LinkageSpecDecl or ExportDecl.
+    if (!D && isa<LinkageSpecDecl, ExportDecl>(DC))
       return findIterableMember(Meta, C, cast<Decl>(DC), false);
   } while (D && !isReflectableDecl(Meta, C, D));
 
@@ -2417,8 +2420,15 @@ bool get_begin_member_decl_of(APValue &Result, ASTContext &C, MetaActions &Meta,
       NS = A->getNamespace();
 
     DeclContext *DC = cast<DeclContext>(NS->getMostRecentDecl());
+    Decl *First = *DC->decls_begin();
+    if (auto *NSDecl = dyn_cast<NamespaceDecl>(DC)) {
+      while (!First && NSDecl) {
+        NSDecl = NSDecl->getPreviousDecl();
+        First = NSDecl ? *NSDecl->decls_begin() : nullptr;
+      }
+    }
 
-    Decl *beginMember = findIterableMember(Meta, C, *DC->decls_begin(), true);
+    Decl *beginMember = findIterableMember(Meta, C, First, true);
     if (!beginMember)
       return SetAndSucceed(Result, Sentinel);
     return SetAndSucceed(Result,
