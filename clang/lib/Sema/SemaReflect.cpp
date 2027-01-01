@@ -267,6 +267,8 @@ public:
     return (Result == Sema::AR_accessible);
   }
 
+  bool IsReachable(const NamedDecl *D) override { return S.isReachable(D); }
+
   bool EnsureInstantiated(Decl *D, SourceRange Range) override {
     auto validateConstraints = [&](TemplateDecl *TDecl,
                                  ArrayRef<TemplateArgument> TArgs) {

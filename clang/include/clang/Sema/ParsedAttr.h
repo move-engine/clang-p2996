@@ -34,6 +34,7 @@
 namespace clang {
 
 class ASTContext;
+class CXX26AnnotationAttr;
 class Decl;
 class Expr;
 class IdentifierInfo;
@@ -183,7 +184,11 @@ private:
   /// availability attribute.
   SourceLocation UnavailableLoc;
 
-  const Expr *MessageExpr;
+  union {
+    const Expr *MessageExpr;
+    // A single annotation can apply to multiple declarators.
+    mutable CXX26AnnotationAttr *Annotation = nullptr;
+  };
 
   const ParsedAttrInfo &Info;
 
@@ -425,6 +430,16 @@ public:
     assert(getParsedKind() == AT_Availability &&
            "Not an availability attribute");
     return UnavailableLoc;
+  }
+
+  CXX26AnnotationAttr *getAnnotation() const {
+    assert(getKind() == AnnotationAttribute);
+    return Annotation;
+  }
+
+  void setAnnotation(CXX26AnnotationAttr *A) const {
+    assert(getKind() == AnnotationAttribute);
+    Annotation = A;
   }
 
   const Expr * getMessageExpr() const {

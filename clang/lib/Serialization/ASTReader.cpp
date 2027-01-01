@@ -12980,6 +12980,15 @@ void ASTRecordReader::readOpenACCClauseList(
     Clauses[I] = readOpenACCClause();
 }
 
+void ASTRecordReader::readCXX26AnnotationAttr(CXX26AnnotationAttr *A) {
+  A->setValue(readAPValue());
+  A->setEqLoc(readSourceLocation());
+  Decl *Owner = readDecl();
+  A->setOccurrence(Owner, readUInt32());
+  Decl *Pattern = readDecl();
+  A->setPattern(Pattern, readUInt32());
+}
+
 void ASTRecordReader::readOpenACCRoutineDeclAttr(OpenACCRoutineDeclAttr *A) {
   unsigned NumVars = readInt();
   A->Clauses.resize(NumVars);

@@ -12425,6 +12425,8 @@ def err_export_within_export : Error<
   "export declaration appears within another export declaration">;
 def err_export_anon_ns_internal : Error<
   "anonymous namespaces cannot be exported">;
+def err_export_annotation_reflection : Error<
+  "cannot export a reflection of an annotation in the value of %0">;
 def err_export_internal : Error<
   "declaration of %0 with internal linkage cannot be exported">;
 def err_export_using_internal : Error<

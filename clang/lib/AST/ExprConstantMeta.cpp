@@ -32,6 +32,7 @@
 #include "clang/Basic/IdentifierTable.h"
 #include "clang/Lex/Lexer.h"
 #include "clang/Sema/ParsedAttr.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/raw_ostream.h"
@@ -6500,15 +6501,27 @@ bool get_ith_annotation_of(APValue &Result, ASTContext &C, MetaActions &Meta,
   assert(ResultTy == C.MetaInfoTy);
 
   auto findAnnotation = [&](Decl *D, size_t idx, APValue Sentinel) {
-    D = D ? D->getMostRecentDecl() : D;
+    // Redeclaration chains run backwards. Enumerate reachable declarations
+    // in declaration order, retaining separately written and injected attrs.
+    SmallVector<Decl *, 4> Decls;
+    for (D = D ? D->getMostRecentDecl() : nullptr; D; D = D->getPreviousDecl()) {
+      auto *ND = dyn_cast<NamedDecl>(D);
+      if (D->hasAttrs() && (!ND || Meta.IsReachable(ND)))
+        Decls.push_back(D);
+    }
 
-    while (D) {
-      auto Annots = D->attrs();
-      for (auto It = Annots.begin(); It != Annots.end(); ++It)
-        if (isa<CXX26AnnotationAttr>(*It))
-          if (idx-- == 0)
-            return makeReflection(dyn_cast<CXX26AnnotationAttr>(*It));
-      D = D->getPreviousDecl();
+    // All declarations in this chain already name the same entity. Only
+    // instantiated annotations can recur via independent copies of a pattern.
+    llvm::SmallDenseSet<std::pair<Decl *, unsigned>, 4> Seen;
+    for (Decl *Redecl : llvm::reverse(Decls)) {
+      for (auto *A : Redecl->specific_attrs<CXX26AnnotationAttr>()) {
+        if (Decl *Pattern = A->getPatternDecl();
+            Pattern && Decls.size() > 1 &&
+            !Seen.insert({Pattern, A->getPatternIndex()}).second)
+          continue;
+        if (idx-- == 0)
+          return makeReflection(A);
+      }
     }
     return Sentinel;
   };

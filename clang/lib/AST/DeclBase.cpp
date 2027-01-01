@@ -1035,6 +1035,12 @@ void Decl::dropAttrs() {
 }
 
 void Decl::addAttr(Attr *A) {
+  if (auto *Annotation = dyn_cast<CXX26AnnotationAttr>(A);
+      Annotation && !Annotation->getOccurrenceDecl()) {
+    // Count annotations only: other attributes can be inherited or removed.
+    Annotation->setOccurrence(
+        this, llvm::range_size(specific_attrs<CXX26AnnotationAttr>()));
+  }
   if (!hasAttrs()) {
     setAttrs(AttrVec(1, A));
     return;

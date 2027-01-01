@@ -574,9 +574,22 @@ static void profileReflection(llvm::FoldingSetNodeID &ID, APValue V) {
     return;
   case ReflectionKind::EntityProxy:
   case ReflectionKind::BaseSpecifier:
-  case ReflectionKind::Annotation:
     ID.AddPointer(V.getOpaqueReflectionData());
     return;
+  case ReflectionKind::Annotation: {
+    auto *A = V.getReflectedAnnotation();
+    // Independent instantiations in two modules share a specialization and
+    // a pattern occurrence. Written redeclarations are not interchangeable.
+    if (auto *Pattern = A->getPatternDecl()) {
+      ID.AddPointer(A->getOccurrenceDecl()->getCanonicalDecl());
+      ID.AddPointer(Pattern);
+      ID.AddInteger(A->getPatternIndex());
+    } else {
+      ID.AddPointer(A->getOccurrenceDecl());
+      ID.AddInteger(A->getOccurrenceIndex());
+    }
+    return;
+  }
   case ReflectionKind::Attribute: {
     ParsedAttr* attr = V.getReflectedAttribute();
     attr->profile(ID);

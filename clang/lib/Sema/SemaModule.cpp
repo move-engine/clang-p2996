@@ -937,6 +937,29 @@ static bool checkExportedDeclContext(Sema &S, DeclContext *DC,
   return AllUnnamed;
 }
 
+// [basic.link] A reflection of an annotation is TU-local. An extracted
+// annotation value (which can contain e.g. a function reflection) is not
+// necessarily TU-local, so inspect the evaluated value, not the initializer.
+static bool containsAnnotationReflection(const APValue &V) {
+  if (V.isArray()) {
+    for (unsigned I = 0; I != V.getArrayInitializedElts(); ++I)
+      if (containsAnnotationReflection(V.getArrayInitializedElt(I)))
+        return true;
+    return V.hasArrayFiller() && containsAnnotationReflection(V.getArrayFiller());
+  }
+  if (V.isStruct()) {
+    for (unsigned I = 0; I != V.getStructNumBases(); ++I)
+      if (containsAnnotationReflection(V.getStructBase(I)))
+        return true;
+    for (unsigned I = 0; I != V.getStructNumFields(); ++I)
+      if (containsAnnotationReflection(V.getStructField(I)))
+        return true;
+  }
+  if (V.isUnion() && V.getUnionField())
+    return containsAnnotationReflection(V.getUnionValue());
+  return V.isReflectedAnnotation();
+}
+
 /// Check that it's valid to export \p D.
 static bool checkExportedDecl(Sema &S, Decl *D, SourceLocation BlockStart) {
 
@@ -961,6 +984,17 @@ static bool checkExportedDecl(Sema &S, Decl *D, SourceLocation BlockStart) {
       S.Diag(ND->getLocation(), diag::err_export_internal) << ND;
       if (BlockStart.isValid())
         S.Diag(BlockStart, diag::note_export);
+      return false;
+    }
+  }
+
+  if (auto *VD = dyn_cast<VarDecl>(D);
+      VD && S.getLangOpts().AnnotationAttributes && VD->isConstexpr() &&
+      !VD->isInvalidDecl()) {
+    if (const APValue *V = VD->getEvaluatedValue();
+        V && containsAnnotationReflection(*V)) {
+      S.Diag(VD->getLocation(), diag::err_export_annotation_reflection) << VD;
+      VD->setInvalidDecl();
       return false;
     }
   }
