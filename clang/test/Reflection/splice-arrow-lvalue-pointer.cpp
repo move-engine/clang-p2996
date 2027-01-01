@@ -23,3 +23,13 @@ consteval int run() {
 }
 
 static_assert(run() == 2);
+
+constexpr Controller controllers[] = {{4}, {5}};
+static_assert(controllers->[:^^Controller::value:] == 4);
+static_assert(controllers->[:^^Controller::get:]() == 4);
+
+template <decltype(^^int) Field>
+consteval int read_first() {
+  return controllers->[:Field:];
+}
+static_assert(read_first<^^Controller::value>() == 4);

@@ -1187,6 +1187,13 @@ Sema::BuildMemberReferenceExpr(Scope *S, Expr *Base, SourceLocation OpLoc,
   bool IsRHSDependent = (RHS->isValueDependent() || RHS->isTypeDependent());
   bool IsArrow = (OpKind == tok::arrow);
   if (Base) {
+    // Classify the converted base: an array decays to a pointer for '->',
+    // even when the spliced member is still dependent.
+    ExprResult BaseRes = PerformMemberExprBaseConversion(Base, IsArrow);
+    if (BaseRes.isInvalid())
+      return ExprError();
+    Base = BaseRes.get();
+
     const PointerType *PT = Base->getType()->getAs<PointerType>();
     bool IsPtr = (PT != nullptr);
     bool IsRecord = isRecordType(PT ? PT->getPointeeType() : Base->getType());
@@ -1206,13 +1213,6 @@ Sema::BuildMemberReferenceExpr(Scope *S, Expr *Base, SourceLocation OpLoc,
 
   if (IsRHSDependent) {
     return BuildDependentMemberSpliceExpr(Base, OpLoc, IsArrow, RHS);
-  }
-
-  if (Base) {
-    ExprResult BaseRes = PerformMemberExprBaseConversion(Base, IsArrow);
-    if (BaseRes.isInvalid())
-      return ExprError();
-    Base = BaseRes.get();
   }
 
   CXXScopeSpec SS;
